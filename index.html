@@ -135,6 +135,11 @@ const FTCRobotConfigurator = () => {
   const [limelightFromRight, setLimelightFromRight] = React.useState(9);
   const [limelightHeight, setLimelightHeight] = React.useState(8);
   const [limelightFacing, setLimelightFacing] = React.useState('FORWARD');
+  // Camera pitch, degrees, + = optical axis tilted up from horizontal. Blank
+  // (null) until someone measures it: an unmeasured 45-degree mount silently
+  // treated as level is a confidently wrong pose, so the profile exports null
+  // and PathPilot refuses the pose fix until a number is entered. 0 = level.
+  const [limelightPitchDeg, setLimelightPitchDeg] = React.useState(null);
 
   // Active Tab
   const [activeTab, setActiveTab] = React.useState('dimensions');
@@ -761,6 +766,11 @@ const FTCRobotConfigurator = () => {
     '     * pivot, and a flipped cell is not one you can score in — but a wall tag',
     '     * has no such state, so single-tag targets pass false.',
     '     *',
+    '     * z is HORIZONTAL distance: the camera-axis depth is rotated by the mount',
+    '     * pitch (LIMELIGHT_PITCH_DEG) using the tag\'s height in the frame, so a',
+    '     * 45-degree camera still reports floor distance. Limelight camera space',
+    '     * is x right, y DOWN, z forward; horizontal = z cos(p) + y sin(p).',
+    '     *',
     '     * Three things keep the result from jumping, which is what made the',
     '     * approach lurch:',
     '     *   - a member joins the average only after TAG_JOIN_FRAMES consecutive',
@@ -773,6 +783,8 @@ const FTCRobotConfigurator = () => {
     '    private double[] seeTarget(int[] ids, double[] offXIn, double[] offZIn, boolean requireUpright) {',
     '        if (limelight == null) return null;',
     '        long now = System.currentTimeMillis();',
+    '        double pitch = Math.toRadians(LIMELIGHT_PITCH_DEG);',
+    '        double cosP = Math.cos(pitch), sinP = Math.sin(pitch);',
     '        double sx = 0, sz = 0;',
     '        int n = 0;',
     '        boolean[] seenThisFrame = new boolean[ids.length];',
@@ -792,8 +804,9 @@ const FTCRobotConfigurator = () => {
     '                if (id >= 0 && id < tagSeenFrames.length && tagSeenFrames[id] < TAG_JOIN_FRAMES) continue;   // not yet trusted',
     '                double ox = slot < offXIn.length ? offXIn[slot] : 0;',
     '                double oz = slot < offZIn.length ? offZIn[slot] : 0;',
+    '                double yIn = pose.getPosition().y * 39.3701, zAxisIn = pose.getPosition().z * 39.3701;',
     '                sx += pose.getPosition().x * 39.3701 + ox;',
-    '                sz += pose.getPosition().z * 39.3701 + oz;',
+    '                sz += (zAxisIn * cosP + yIn * sinP) + oz;   // horizontal, not along the tilted axis',
     '                n++;',
     '            }',
     '        }',
@@ -820,7 +833,11 @@ const FTCRobotConfigurator = () => {
   ];
   // State and tuning the helper above needs. TeleOp declares these as fields;
   // the profile ships them (javaHelpers.tagFields) so PathPilot can paste them.
-  const TAG_FIELDS_JAVA = [
+  const tagFieldsJava = () => [
+    '    // Camera pitch, degrees, + = optical axis tilted up (Limelight tab). seeTarget',
+    '    // uses it to turn the camera-axis depth into horizontal distance, so a step\'s',
+    '    // "distance" is floor distance whatever the mount angle. 0 = level.',
+    `    private static final double LIMELIGHT_PITCH_DEG = ${Number.isFinite(limelightPitchDeg) ? Number(limelightPitchDeg) : 0};${Number.isFinite(limelightPitchDeg) ? '' : '   // NOT MEASURED — set it in BotBuilder\'s Limelight tab'}`,
     '    // AprilTag approach smoothing (see seeTarget / stepTowardTarget).',
     '    private static final int TAG_JOIN_FRAMES = 3;        // sightings before a tag counts',
     '    private static final double TAG_FILTER = 0.5;        // 0..1, higher = less smoothing',
@@ -1408,6 +1425,9 @@ const FTCRobotConfigurator = () => {
       }
     });
 
+    if (hasLimelight && limelightVersion && !Number.isFinite(limelightPitchDeg)) {
+      warnings.push({ type: 'error', message: 'Limelight pitch is not set (Limelight tab). Enter 0 for a level camera, or the measured tilt. Until then the profile exports pitchDeg: null and tag distances are measured along the camera axis.' });
+    }
     if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && !resolveAimTargets(aimAssistTarget)) {
       warnings.push({ type: 'error', message: 'Aim assist has a button but no usable target. Pick a hive cell, an alliance, or a tag on the Tags tab (an alliance needs at least one cluster), or set the button to None.' });
     }
@@ -1668,7 +1688,7 @@ const FTCRobotConfigurator = () => {
       hasOdometry, hasLimelight,
       calParallelTPI, calPerpTPI, calParallelXOffset, calPerpYOffset, calDate,
       imuLocation, imuLogoDirection, imuUsbDirection,
-      limelightVersion, limelightFromBack, limelightFromRight, limelightHeight, limelightFacing,
+      limelightVersion, limelightFromBack, limelightFromRight, limelightHeight, limelightFacing, limelightPitchDeg,
       motors, auxMotors, servos, hasExpansionHub, driveZeroPower,
       hasBlinkin, blinkinPort, blinkinPatterns,
       ledStatusEnabled, ledReadyPattern, ledSpinUpPattern, ledIdlePattern, ledDwellMs,
@@ -1748,6 +1768,7 @@ const FTCRobotConfigurator = () => {
     setLimelightFromBack(numOr(config.limelightFromBack, 9));
     setLimelightFromRight(numOr(config.limelightFromRight, 9));
     setLimelightHeight(numOr(config.limelightHeight, 8));
+    setLimelightPitchDeg(Number.isFinite(Number(config.limelightPitchDeg)) && config.limelightPitchDeg !== null && config.limelightPitchDeg !== '' ? Number(config.limelightPitchDeg) : null);
     setLimelightFacing(config.limelightFacing || 'FORWARD');
     setMotors(config.motors || []);
     // hasEncoder defaults true for configs saved before the flag existed —
@@ -1834,7 +1855,7 @@ const FTCRobotConfigurator = () => {
       hasOdometry, hasLimelight,
       calParallelTPI, calPerpTPI, calParallelXOffset, calPerpYOffset, calDate,
       imuLocation, imuLogoDirection, imuUsbDirection,
-      limelightVersion, limelightFromBack, limelightFromRight, limelightHeight, limelightFacing,
+      limelightVersion, limelightFromBack, limelightFromRight, limelightHeight, limelightFacing, limelightPitchDeg,
       motors, auxMotors, servos, hasExpansionHub, driveZeroPower,
       hasBlinkin, blinkinPort, blinkinPatterns,
       ledStatusEnabled, ledReadyPattern, ledSpinUpPattern, ledIdlePattern, ledDwellMs,
@@ -2185,6 +2206,9 @@ const FTCRobotConfigurator = () => {
         xOffsetIn: (Number(robotWidth) / 2) - Number(limelightFromRight || 0),
         yOffsetIn: Number(limelightFromBack || 0) - (Number(robotLength) / 2),
         heightIn: Number(limelightHeight) || null,
+        // Degrees, + = tilted up from horizontal, 0 = level. null = not yet
+        // measured: PathPilot must refuse a pose fix rather than assume level.
+        pitchDeg: Number.isFinite(limelightPitchDeg) ? Number(limelightPitchDeg) : null,
         facing: limelightFacing, pipeline: 0,
         tagSizeMm: Number(aprilTagSize) || null
       } : { present: false },
@@ -2245,7 +2269,7 @@ const FTCRobotConfigurator = () => {
         ...(rulesNeedColor() ? { seesColor: RULE_SEES_COLOR_JAVA } : {}),
         ...(rulesNeedHue() ? { seesHue: RULE_SEES_HUE_JAVA } : {}),
         ...(rulesNeedRgb() ? { seesRgb: RULE_SEES_RGB_JAVA } : {}),
-        ...(hasLimelight ? { seeTarget: [...SEE_TARGET_JAVA, '', ...TARGET_VISIBLE_JAVA], tagFields: TAG_FIELDS_JAVA, clusterJava: clusterConstantsJava() } : {})
+        ...(hasLimelight ? { seeTarget: [...SEE_TARGET_JAVA, '', ...TARGET_VISIBLE_JAVA], tagFields: tagFieldsJava(), clusterJava: clusterConstantsJava() } : {})
       },
       warnings: profileWarnings
     };
@@ -2540,11 +2564,12 @@ const FTCRobotConfigurator = () => {
       const info = sensorDatabase[sn.type] || {};
       return { ...sn, kind: info.type || 'other', javaType: info.javaType || 'DigitalChannel', importPath: info.importPath, var: javaVarName(sn.name), label: info.name || sn.type };
     });
-    if (!list.length) {
+    if (!list.length && !hasLimelight) {
       return '// No sensors configured yet. Add one in the Sensors tab (a REV Color\n'
-           + '// Sensor V3, say) and this OpMode will appear here.';
+           + '// Sensor V3, say), or turn on the Limelight, and this OpMode will appear here.';
     }
     const className = javaClassName(robotName, 'SensorTest');
+    const ll = !!hasLimelight;
     const colour = list.filter(x => x.kind === 'color');
     const dist = list.filter(x => x.kind === 'distance');
     const touch = list.filter(x => x.kind === 'touch' || x.kind === 'limit');
@@ -2574,6 +2599,8 @@ const FTCRobotConfigurator = () => {
       imports.add('android.graphics.Color');
     }
     if (colour.length || dist.length) imports.add('org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit');
+    if (ll) ['com.qualcomm.hardware.limelightvision.Limelight3A', 'com.qualcomm.hardware.limelightvision.LLResult', 'com.qualcomm.hardware.limelightvision.LLResultTypes',
+             'org.firstinspires.ftc.robotcore.external.navigation.Pose3D', 'org.firstinspires.ftc.robotcore.external.navigation.AngleUnit', 'java.util.List'].forEach(i => imports.add(i));
     if (sensorRules.length && sensorRules.some(x => x.r.conditions.some(c => c.type === 'velocity'))) imports.add('com.qualcomm.robotcore.hardware.DcMotorEx');
 
     const L = [];
@@ -2595,6 +2622,11 @@ const FTCRobotConfigurator = () => {
       ' * TeleOp when colour rules exist, so a threshold read here means the same',
       ' * thing there. Change the gain in both places or in neither.',
       ' *',
+      ...(ll ? [' * LIMELIGHT: every visible AprilTag is listed with its camera-space position',
+      ' * in inches (x right, y DOWN, z along the camera axis) and its angle below the',
+      ' * axis, atan(y/z). Use it to check the pitch sign: a tag sitting BELOW the',
+      ' * crosshair should show positive y. Pitch itself is measured with a phone',
+      ' * inclinometer on the camera body and entered on the Limelight tab.', ' *'] : []),
       ' * CONTROLS',
       ' *   D-pad up / down   choose a sensor (the chosen one gets the full readout)',
       ' *   A                 capture a sample of the chosen sensor',
@@ -2605,6 +2637,7 @@ const FTCRobotConfigurator = () => {
       `public class ${className} extends LinearOpMode {`,
       '');
     list.forEach(x => P(`    private ${x.javaType} ${x.var};   // ${x.label}, ${x.hub || 'control'} hub ${x.javaType === 'DigitalChannel' || x.kind === 'touch' || x.kind === 'limit' ? 'digital' : 'I2C'} port ${x.port}`));
+    if (ll) P('    private Limelight3A limelight;');
     P('',
       `    private static final String[] NAMES = { ${list.map(x => `"${javaString(x.name)}"`).join(', ')} };`,
       `    private static final String[] KINDS = { ${list.map(x => `"${x.kind}"`).join(', ')} };`,
@@ -2627,6 +2660,7 @@ const FTCRobotConfigurator = () => {
       if (x.javaType === 'DigitalChannel') P(`        ${x.var}.setMode(DigitalChannel.Mode.INPUT);`);
     });
     if (colour.length) P('        applyGain();');
+    if (ll) P('        limelight = hardwareMap.get(Limelight3A.class, "limelight");', '        limelight.pipelineSwitch(0);', '        limelight.start();');
     P('        resetStats();',
       '',
       `        telemetry.addLine("${javaString(className)} ready — " + NAMES.length + " sensor(s)");`,
@@ -2637,8 +2671,8 @@ const FTCRobotConfigurator = () => {
       '        while (opModeIsActive()) {',
       '            boolean up = gamepad1.dpad_up, down = gamepad1.dpad_down;',
       '            boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x;',
-      '            if (up && !prevUp)     selected = (selected + NAMES.length - 1) % NAMES.length;',
-      '            if (down && !prevDown) selected = (selected + 1) % NAMES.length;',
+      '            if (NAMES.length > 0 && up && !prevUp)     selected = (selected + NAMES.length - 1) % NAMES.length;',
+      '            if (NAMES.length > 0 && down && !prevDown) selected = (selected + 1) % NAMES.length;',
       '            if (b && !prevB) resetStats();');
     if (colour.length) {
       P('            if (x && !prevX) {',
@@ -2650,11 +2684,11 @@ const FTCRobotConfigurator = () => {
     }
     P('            prevUp = up; prevDown = down; prevB = b; prevX = x;',
       '',
-      '            telemetry.addData("Sensor", "%d/%d  %s  (%s)", selected + 1, NAMES.length, NAMES[selected], KINDS[selected]);');
+      '            if (NAMES.length > 0) telemetry.addData("Sensor", "%d/%d  %s  (%s)", selected + 1, NAMES.length, NAMES[selected], KINDS[selected]);');
     if (colour.length) P(`            telemetry.addData("Gain", "%.0f  (TeleOp uses ${gain})", gain);`);
     P('            telemetry.addLine("--- selected ---");',
-      '            String reading = describe(selected, true);',
-      '            if (a && !prevA) {',
+      '            String reading = NAMES.length > 0 ? describe(selected, true) : "(no sensors in the Sensors tab)";',
+      '            if (a && !prevA && NAMES.length > 0) {',
       '                samples.addFirst(NAMES[selected] + ": " + describe(selected, false));',
       '                while (samples.size() > 3) samples.removeLast();',
       '            }',
@@ -2671,6 +2705,21 @@ const FTCRobotConfigurator = () => {
         const conds = sensorConds(r).map(ruleConditionJava).filter(Boolean);
         if (conds.length) P(`            telemetry.addData("${javaString(r.name)}", (${conds.join(' && ')}) ? "YES" : "no");`);
       });
+    }
+    if (ll) {
+      P('            telemetry.addLine("--- Limelight (x right, y down, z axis; inches) ---");',
+        '            {',
+        '                LLResult r = limelight.getLatestResult();',
+        '                List<LLResultTypes.FiducialResult> dets = (r != null && r.isValid()) ? r.getFiducialResults() : null;',
+        '                if (dets == null || dets.isEmpty()) telemetry.addLine("no tags");',
+        '                else for (LLResultTypes.FiducialResult d : dets) {',
+        '                    Pose3D p = d.getTargetPoseCameraSpace();',
+        '                    if (p == null) continue;',
+        '                    double tx = p.getPosition().x * 39.3701, ty = p.getPosition().y * 39.3701, tz = p.getPosition().z * 39.3701;',
+        '                    telemetry.addData("tag " + d.getFiducialId(), "x %.1f  y %.1f  z %.1f  |  %.1f deg below axis  |  roll %.0f",',
+        '                        tx, ty, tz, Math.toDegrees(Math.atan2(ty, tz)), p.getOrientation().getRoll(AngleUnit.DEGREES));',
+        '                }',
+        '            }');
     }
     P('            if (!samples.isEmpty()) {',
       '                telemetry.addLine("--- samples (A) ---");',
@@ -4223,7 +4272,7 @@ ${hasLimelight ? `    // AprilTag approach tuning. Conservative starting values 
     private static final double TAG_MAX_POWER = 0.45;
     private static final double TAG_ANGLE_TOLERANCE = 3.0;
     private static final double TAG_SEEK_TIMEOUT = 4.0;   // s before giving up
-${TAG_FIELDS_JAVA.join('\n')}
+${tagFieldsJava().join('\n')}
 ${(aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistTarget)) ? `
     // Driver aim-assist (Tags tab). Offset = shooter line minus camera line, degrees.
     private static final double AIM_BEARING_OFFSET_DEG = ${Number(aimBearingOffsetDeg) || 0};
@@ -6041,6 +6090,21 @@ Make sure your code initializes the IMU with these orientations!
                   className="w-full bg-gray-700 border border-gray-600 rounded px-3 py-2 text-white"
                   step="0.125"
                 />
+              </div>
+              <div>
+                <label className="block text-sm text-gray-300 mb-1">Pitch (°, + = tilted up)</label>
+                <input
+                  type="number"
+                  value={limelightPitchDeg === null ? '' : limelightPitchDeg}
+                  placeholder="measure it"
+                  onChange={(e) => setLimelightPitchDeg(e.target.value === '' ? null : parseFloat(e.target.value))}
+                  className={`w-full bg-gray-700 border rounded px-3 py-2 text-white ${limelightPitchDeg === null ? 'border-red-500' : 'border-gray-600'}`}
+                  step="0.5"
+                />
+                <p className="text-xs text-gray-400 mt-1">
+                  Hold a phone inclinometer flat on the camera's back. Level = 0, enter it explicitly. Tilted to look up at the hive = positive.
+                  Left blank the profile exports <code>null</code> and PathPilot refuses pose fixes. Tag distances in generated code are horizontal once this is set.
+                </p>
               </div>
             </div>
             )}
