@@ -245,6 +245,9 @@ const FTCRobotConfigurator = () => {
   const [aimAssistButton, setAimAssistButton] = React.useState('none');
   const [aimAssistTarget, setAimAssistTarget] = React.useState('');
   const [aimBearingOffsetDeg, setAimBearingOffsetDeg] = React.useState(0);
+  const [tagMaxPower, setTagMaxPower] = React.useState(0.45);
+  const [tagSlowIn, setTagSlowIn] = React.useState(12);
+  const [tagSlowFloor, setTagSlowFloor] = React.useState(0.25);
   const [robotOrientedButton, setRobotOrientedButton] = React.useState('none');
 
   const [slowModeButton, setSlowModeButton] = React.useState('none');
@@ -833,6 +836,15 @@ const FTCRobotConfigurator = () => {
   ];
   // State and tuning the helper above needs. TeleOp declares these as fields;
   // the profile ships them (javaHelpers.tagFields) so PathPilot can paste them.
+  // Approach power numbers (Tags tab). Clamped so a blank or silly entry
+  // still produces a robot that moves and never exceeds full power.
+  const tagApproach = () => {
+    const num = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null) ? Number(v) : d;
+    const maxPower = Math.min(1, Math.max(0.1, num(tagMaxPower, 0.45)));
+    const slowIn = Math.max(0, num(tagSlowIn, 12));
+    const slowFloor = Math.min(maxPower, Math.max(0.08, num(tagSlowFloor, 0.25)));
+    return { maxPower, slowIn, slowFloor };
+  };
   const tagFieldsJava = () => [
     '    // Camera pitch, degrees, + = optical axis tilted up (Limelight tab). seeTarget',
     '    // uses it to turn the camera-axis depth into horizontal distance, so a step\'s',
@@ -845,8 +857,8 @@ const FTCRobotConfigurator = () => {
     '    private static final long TAG_SETTLE_MS = 200;       // inside tolerance this long = arrived',
     '    private static final double TAG_RAMP_PER_S = 2.0;    // max change in drive command per second',
     '    private static final double TAG_MIN_POWER = 0.08;    // enough to move; below this the robot stalls and twitches',
-    '    private static final double TAG_SLOW_IN = 12.0;      // start lowering the power cap inside this range, inches',
-    '    private static final double TAG_SLOW_FLOOR = 0.25;   // the cap at zero range',
+    `    private static final double TAG_SLOW_IN = ${tagApproach().slowIn};      // Tags tab: start lowering the power cap inside this range, inches`,
+    `    private static final double TAG_SLOW_FLOOR = ${tagApproach().slowFloor};   // Tags tab: the cap at zero range`,
     '    private final int[] tagSeenFrames = new int[600];',
     '    private final double[] tagFiltX = new double[600], tagFiltZ = new double[600];',
     '    private final long[] tagFiltSeenMs = new long[600];',
@@ -1428,6 +1440,13 @@ const FTCRobotConfigurator = () => {
     if (hasLimelight && limelightVersion && !Number.isFinite(limelightPitchDeg)) {
       warnings.push({ type: 'error', message: 'Limelight pitch is not set (Limelight tab). Enter 0 for a level camera, or the measured tilt. Until then the profile exports pitchDeg: null and tag distances are measured along the camera axis.' });
     }
+    if (hasLimelight) {
+      const mp = Number(tagMaxPower), si = Number(tagSlowIn), sf = Number(tagSlowFloor);
+      if (!(mp >= 0.1 && mp <= 1)) warnings.push({ type: 'error', message: 'Tags tab: Approach max power must be between 0.10 and 1.00.' });
+      if (!(si >= 0)) warnings.push({ type: 'error', message: 'Tags tab: Slow-down distance cannot be negative.' });
+      if (!(sf >= 0.08 && sf <= mp)) warnings.push({ type: 'error', message: 'Tags tab: Power at the target must be between 0.08 and the approach max power.' });
+      if (mp >= 0.1 && mp <= 1 && mp > 0.7) warnings.push({ type: 'warning', message: `Tags tab: approach max power ${mp} is high. Fine for pushing through traffic; expect overshoot on an open field unless Slow-down distance is 8 in or more.` });
+    }
     if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && !resolveAimTargets(aimAssistTarget)) {
       warnings.push({ type: 'error', message: 'Aim assist has a button but no usable target. Pick a hive cell, an alliance, or a tag on the Tags tab (an alliance needs at least one cluster), or set the button to None.' });
     }
@@ -1697,6 +1716,7 @@ const FTCRobotConfigurator = () => {
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
       aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      tagMaxPower, tagSlowIn, tagSlowFloor,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
       telemetryServos, telemetryDistanceSensors, telemetryColorSensors,
@@ -1809,6 +1829,9 @@ const FTCRobotConfigurator = () => {
     setAimAssistButton(config.aimAssistButton || 'none');
     setAimAssistTarget(config.aimAssistTarget || '');
     setAimBearingOffsetDeg(numOr(config.aimBearingOffsetDeg, 0));
+    setTagMaxPower(numOr(config.tagMaxPower, 0.45));
+    setTagSlowIn(numOr(config.tagSlowIn, 12));
+    setTagSlowFloor(numOr(config.tagSlowFloor, 0.25));
     setRobotOrientedButton(config.robotOrientedButton || 'none');
     setMotorControls(config.motorControls || {});
     setRules(Array.isArray(config.rules) ? config.rules : []);
@@ -1864,6 +1887,7 @@ const FTCRobotConfigurator = () => {
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
       aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      tagMaxPower, tagSlowIn, tagSlowFloor,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
       telemetryServos, telemetryDistanceSensors, telemetryColorSensors,
@@ -2265,6 +2289,9 @@ const FTCRobotConfigurator = () => {
       // Java PathPilot can paste verbatim. seeTarget/targetVisible need the
       // Limelight field plus the cluster constants in `clusterJava`.
       aimAssist: (hasLimelight && aimAssistButton && aimAssistButton !== 'none') ? { button: aimAssistButton, target: aimAssistTarget, bearingOffsetDeg: Number(aimBearingOffsetDeg) || 0 } : null,
+      // Approach power limits (Tags tab). TAG_SLOW_IN / TAG_SLOW_FLOOR are already
+      // in javaHelpers.tagFields; maxPower is here for a PathPilot TAG_MAX_POWER.
+      tagApproach: hasLimelight ? tagApproach() : null,
       javaHelpers: {
         ...(rulesNeedColor() ? { seesColor: RULE_SEES_COLOR_JAVA } : {}),
         ...(rulesNeedHue() ? { seesHue: RULE_SEES_HUE_JAVA } : {}),
@@ -4266,10 +4293,26 @@ ${blinkinPatterns.map(p => `    private static final double BLINKIN_${p.name.toU
 
 ${hasLimelight ? `    // AprilTag approach tuning. Conservative starting values — raise the gains
     // until the robot starts hunting, then back off.
+    //
+    // HOW THE POWER IS DECIDED (Drive-to-tag steps and Aim Assist)
+    //   want = error * GAIN            e.g. 10 in away * 0.030 = 0.30 power
+    //   cap  = TAG_MAX_POWER, shrinking to TAG_SLOW_FLOOR over the last TAG_SLOW_IN inches
+    //   power = clamp(want, cap), never below TAG_MIN_POWER
+    // So far away you get the cap; close in you get the smaller of the two.
+    // TAG_MAX_POWER, TAG_SLOW_IN and TAG_SLOW_FLOOR come from the Tags tab —
+    // change them there, not here, or the next export puts them back.
+    //   TAG_MAX_POWER  highest power the approach may use. Raise it to push through
+    //                  a defender or close distance faster; lower it if it overshoots.
+    //   TAG_SLOW_IN    how many inches out the slow-down starts. Smaller = stays fast
+    //                  longer (more push, more overshoot); larger = gentler arrival.
+    //   TAG_SLOW_FLOOR the cap right at the target. Raise it if the robot creeps or
+    //                  gets stuck when touching another robot; lower it if it bumps the goal.
+    // The three gains below are not on the Tags tab; they set how hard the robot
+    // reacts to a given error before the cap applies.
     private static final double TAG_DRIVE_GAIN = 0.030;
     private static final double TAG_STRAFE_GAIN = 0.030;
     private static final double TAG_TURN_GAIN = 0.015;
-    private static final double TAG_MAX_POWER = 0.45;
+    private static final double TAG_MAX_POWER = ${tagApproach().maxPower};   // Tags tab
     private static final double TAG_ANGLE_TOLERANCE = 3.0;
     private static final double TAG_SEEK_TIMEOUT = 4.0;   // s before giving up
 ${tagFieldsJava().join('\n')}
@@ -9870,6 +9913,41 @@ Make sure your code initializes the IMU with these orientations!
                 aim at the cell, shoot; if the ball goes left of centre, make the offset more negative, right more positive, until it goes in. Mecanum drive and Limelight only.
                 {!hasLimelight && <span className="text-red-300"> The Limelight is off in the Limelight tab, so this generates nothing.</span>}
               </p>
+            </div>
+
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <h4 className="text-lg font-semibold text-blue-400 mb-2">Approach Power</h4>
+              <p className="text-xs text-gray-400 mb-3">
+                Used by every Drive-to-tag macro step and by Aim Assist. The robot asks for power in proportion to how far off it is
+                (0.03 per inch, 0.015 per degree), then these three numbers cap it. Far away you get the max; over the last few inches the cap
+                slides down to the floor so it arrives without a bump.
+              </p>
+              <div className="grid grid-cols-3 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Max power (0.10 – 1.00)</label>
+                  <input type="number" step="0.05" min="0.1" max="1" value={tagMaxPower} onChange={(e) => setTagMaxPower(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white" />
+                  <span className="text-xs text-gray-400">Default 0.45. Raise it to push through a defender or close distance faster. Lower it if the robot overshoots and hunts.</span>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Slow-down distance (in)</label>
+                  <input type="number" step="1" min="0" value={tagSlowIn} onChange={(e) => setTagSlowIn(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white" />
+                  <span className="text-xs text-gray-400">Default 12. The cap starts dropping this far out. Smaller keeps it fast longer (more push, more overshoot); larger is a gentler arrival. 0 = no slow zone.</span>
+                </div>
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Power at the target</label>
+                  <input type="number" step="0.05" min="0.08" max="1" value={tagSlowFloor} onChange={(e) => setTagSlowFloor(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white" />
+                  <span className="text-xs text-gray-400">Default 0.25. The cap at zero distance. Raise it if the robot creeps or stalls against another robot; lower it if it bumps the goal. Cannot exceed max power.</span>
+                </div>
+              </div>
+              <div className="mt-3 text-xs text-gray-300 bg-gray-800 rounded p-2">
+                <span className="font-semibold text-yellow-300">When to change these:</span> the robot arrives gently but gets shoved around or cannot move a blocker →
+                raise max power to 0.7–0.8 and the floor to 0.35–0.4. It slams into the cell or rocks back and forth at the end →
+                lower max power or widen the slow-down distance. Test on an open field first, then with a bot in the way. Note these are NOT limited by the Drive tab's max power.
+                {!hasLimelight && <span className="text-red-300 block mt-1">The Limelight is off, so these generate nothing.</span>}
+              </div>
             </div>
 
             <div className="bg-gray-700 p-4 rounded-lg">
