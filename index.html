@@ -743,7 +743,7 @@ const FTCRobotConfigurator = () => {
   // only for the types that actually drive a motor. Checking it unconditionally
   // blames the wrong hardware — an LED step would report a missing motor.
   const MOTOR_STEPS = ['motor_position', 'motor_time', 'motor_until_velocity', 'wait_velocity'];
-  const SERVO_STEPS = ['servo_position'];
+  const SERVO_STEPS = ['servo_position', 'servo_run'];
   const VISION_STEPS = ['drive_to_tag'];
 
   /**
@@ -934,8 +934,12 @@ const FTCRobotConfigurator = () => {
     }
     if (SERVO_STEPS.includes(st.type)) {
       if (!st.servoName) return 'no servo selected';
-      if (!(servos || []).some(sv => sv.name === st.servoName))
-        return `servo "${st.servoName}" is not configured on this robot`;
+      const sv = (servos || []).find(x => x.name === st.servoName);
+      if (!sv) return `servo "${st.servoName}" is not configured on this robot`;
+      if (st.type === 'servo_position' && isContinuous(sv))
+        return `servo "${st.servoName}" is continuous rotation — it has no position; use "Run Continuous Servo"`;
+      if (st.type === 'servo_run' && !isContinuous(sv))
+        return `servo "${st.servoName}" is a positional servo — use "Set Servo Position"`;
     }
     if (st.type === 'led_pattern') {
       if (!hasBlinkin) return 'this robot has no Blinkin';
@@ -1411,6 +1415,11 @@ const FTCRobotConfigurator = () => {
       (macros || []).forEach(m => (m.steps || []).forEach((st, i) => {
         if (st.type === 'servo_position' && bad(st.servoPosition)) {
           warnings.push({ type: 'error', message: `Macro "${m.name}" step ${i + 1} sets servo "${st.servoName}" to ${st.servoPosition}. Positions are 0 to 1 — the robot will clamp it.` });
+        }
+        if (st.type === 'servo_run') {
+          const pw = Number(st.servoPower), dur = Number(st.servoDuration);
+          if (!(pw >= -1 && pw <= 1)) warnings.push({ type: 'error', message: `Macro "${m.name}" step ${i + 1} runs servo "${st.servoName}" at ${st.servoPower}. Power is -1 to 1.` });
+          if (!(dur >= 0)) warnings.push({ type: 'error', message: `Macro "${m.name}" step ${i + 1} runs servo "${st.servoName}" for ${st.servoDuration} s. Use 0 to leave it running, or a positive time.` });
         }
       }));
     })();
@@ -2001,6 +2010,22 @@ const FTCRobotConfigurator = () => {
           body.push(`while (opModeIsActive() && Math.abs(${javaVarName(st.motorName)}.getVelocity()) ${cmp} ${st.targetVelocity || 0}`);
           body.push(`       && macroTimer.seconds() < ${st.velocityTimeout || 3.0}) idle();`);
           estSeconds += Math.min(Number(st.velocityTimeout || 3.0), 1.0);
+          break;
+        }
+        case 'servo_run': {
+          const v = javaVarName(st.servoName);
+          const pw = Number.isFinite(Number(st.servoPower)) ? Number(st.servoPower) : 1;
+          const dur = Number.isFinite(Number(st.servoDuration)) ? Number(st.servoDuration) : 1;
+          usedServos.add(v);
+          if (dur <= 0) {
+            body.push(`// latching: the servo keeps running after this macro returns`);
+            body.push(`${v}.setPower(${pw});`);
+          } else {
+            body.push(`${v}.setPower(${pw});`);
+            body.push(`sleep(${Math.round(dur * 1000)});`);
+            body.push(`${v}.setPower(0);`);
+            estSeconds += dur;
+          }
           break;
         }
         case 'servo_position':
@@ -4481,7 +4506,7 @@ ${macros.length > 0 ? `            // === MACRO CANCEL (START button) ===
                     macroStepStarted = false;
                     macroJustCancelled = true;
                     // Stop all motors when canceling
-                    ${auxMotors.length ? auxMotors.map(m => `${javaVarName(m.name)}.setPower(0);`).join('\n                    ') : '// no auxiliary motors to stop'}
+                    ${auxMotors.length ? auxMotors.map(m => `${javaVarName(m.name)}.setPower(0);`).join('\n                    ') : '// no auxiliary motors to stop'}${servos.some(sv => isContinuous(sv)) ? '\n                    // ...and every continuous servo, since a macro may have left one running' : ''}${servos.filter(sv => isContinuous(sv)).map(sv => `\n                    ${javaVarName(sv.name)}.setPower(0);`).join('')}
                 }
             }
 
@@ -4603,6 +4628,33 @@ ${isHold ?
                         break;
 `;
         break;
+      case 'servo_run': {
+        const sv = javaVarName(step.servoName);
+        const pw = Number.isFinite(Number(step.servoPower)) ? Number(step.servoPower) : 1;
+        const dur = Number.isFinite(Number(step.servoDuration)) ? Number(step.servoDuration) : 1;
+        if (dur <= 0) {
+          macroCode += `                        // Latching: the continuous servo keeps running after this macro
+                        // finishes, until another step, control or the START cancel stops it.
+                        ${sv}.setPower(${pw});
+                        macroStep++;
+                        break;
+`;
+        } else {
+          macroCode += `                        if (!macroStepStarted) {
+                            ${sv}.setPower(${pw});
+                            macroTimer.reset();
+                            macroStepStarted = true;
+                        }
+                        if (macroTimer.seconds() >= ${dur}) {
+                            ${sv}.setPower(0);
+                            macroStep++;
+                            macroStepStarted = false;
+                        }
+                        break;
+`;
+        }
+        break;
+      }
       case 'led_pattern':
         const patternConst = `BLINKIN_${(step.ledPattern || 'DEFAULT').toUpperCase().replace(/\s+/g, '_')}`;
         macroCode += `                        blinkin.setPosition(${patternConst});
@@ -7645,6 +7697,7 @@ Make sure your code initializes the IMU with these orientations!
           { value: 'wait_velocity', label: '⏸️ Wait for Velocity', icon: '⏸️', category: 'motor' },
           // Other
           { value: 'servo_position', label: '🦾 Set Servo Position', icon: '🦾', category: 'other' },
+          { value: 'servo_run', label: '🔁 Run Continuous Servo', icon: '🔁', category: 'other' },
           { value: 'wait', label: '⏱️ Wait', icon: '⏱️', category: 'other' },
           { value: 'led_pattern', label: '💡 Set LED Pattern', icon: '💡', category: 'other' }
         ];
@@ -7746,6 +7799,8 @@ Make sure your code initializes the IMU with these orientations!
             // Servo fields
             servoName: servos.length > 0 ? servos[0].name : '',
             servoPosition: 0.5,
+            servoPower: 1,
+            servoDuration: 1.0,
             // LED fields
             ledPattern: blinkinPatterns.length > 0 ? blinkinPatterns[0].name : 'default'
           };
@@ -8209,6 +8264,45 @@ Make sure your code initializes the IMU with these orientations!
                   </div>
                 </div>
               );
+            case 'servo_run': {
+              const crServos = servos.filter(s => isContinuous(s));
+              return (
+                <div className="grid grid-cols-3 gap-2 mt-2">
+                  <div>
+                    <label className="block text-xs text-gray-400">Continuous servo</label>
+                    <select
+                      value={step.servoName}
+                      onChange={(e) => updateStep(macro.id, step.id, 'servoName', e.target.value)}
+                      className="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white text-sm"
+                    >
+                      {crServos.length === 0 && <option value="">(no continuous servos in the Servos tab)</option>}
+                      {crServos.map(s => <option key={s.id} value={s.name}>{s.name}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-gray-400">Power (-1 to 1)</label>
+                    <input
+                      type="number" min="-1" max="1" step="0.1"
+                      value={step.servoPower === undefined ? 1 : step.servoPower}
+                      onChange={(e) => updateStep(macro.id, step.id, 'servoPower', e.target.value === '' ? '' : parseFloat(e.target.value))}
+                      className="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-gray-400">Duration (sec, 0 = stays on)</label>
+                    <input
+                      type="number" min="0" step="0.1"
+                      value={step.servoDuration === undefined ? 1 : step.servoDuration}
+                      onChange={(e) => updateStep(macro.id, step.id, 'servoDuration', e.target.value === '' ? '' : parseFloat(e.target.value))}
+                      className="w-full bg-gray-700 border border-gray-600 rounded px-2 py-1 text-white text-sm"
+                    />
+                  </div>
+                  <div className="col-span-3 text-xs text-gray-500">
+                    Negative power runs it the other way. 0 s sets the power and moves on — the servo keeps running until a later step, a control, or START cancel sets it to 0.
+                  </div>
+                </div>
+              );
+            }
             case 'servo_position':
               return (
                 <div className="grid grid-cols-2 gap-2 mt-2">
