@@ -245,6 +245,8 @@ const FTCRobotConfigurator = () => {
   const [aimAssistButton, setAimAssistButton] = React.useState('none');
   const [aimAssistTarget, setAimAssistTarget] = React.useState('');
   const [aimBearingOffsetDeg, setAimBearingOffsetDeg] = React.useState(0);
+  const [aimHoldDistance, setAimHoldDistance] = React.useState('');   // '' = aim only
+  const [aimDistanceTol, setAimDistanceTol] = React.useState(3);
   const [tagMaxPower, setTagMaxPower] = React.useState(0.45);
   const [tagSlowIn, setTagSlowIn] = React.useState(12);
   const [tagSlowFloor, setTagSlowFloor] = React.useState(0.25);
@@ -844,6 +846,13 @@ const FTCRobotConfigurator = () => {
     const slowIn = Math.max(0, num(tagSlowIn, 12));
     const slowFloor = Math.min(maxPower, Math.max(0.08, num(tagSlowFloor, 0.25)));
     return { maxPower, slowIn, slowFloor };
+  };
+  // Aim-assist distance hold (Tags tab). null = aim only.
+  const aimHold = () => {
+    const d = Number(aimHoldDistance);
+    if (aimHoldDistance === '' || aimHoldDistance === null || aimHoldDistance === undefined || !Number.isFinite(d) || d <= 0) return null;
+    const t = Number(aimDistanceTol);
+    return { distance: d, tol: Number.isFinite(t) && t > 0 ? t : 3 };
   };
   const tagFieldsJava = () => [
     '    // Camera pitch, degrees, + = optical axis tilted up (Limelight tab). seeTarget',
@@ -1456,6 +1465,11 @@ const FTCRobotConfigurator = () => {
       if (!(sf >= 0.08 && sf <= mp)) warnings.push({ type: 'error', message: 'Tags tab: Power at the target must be between 0.08 and the approach max power.' });
       if (mp >= 0.1 && mp <= 1 && mp > 0.7) warnings.push({ type: 'warning', message: `Tags tab: approach max power ${mp} is high. Fine for pushing through traffic; expect overshoot on an open field unless Slow-down distance is 8 in or more.` });
     }
+    if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && aimHoldDistance !== '' && aimHoldDistance !== null && aimHoldDistance !== undefined) {
+      const d = Number(aimHoldDistance), t = Number(aimDistanceTol);
+      if (!(d > 0)) warnings.push({ type: 'error', message: 'Tags tab: Aim Assist hold distance must be a positive number of inches, or blank for aim only.' });
+      if (!(t > 0)) warnings.push({ type: 'error', message: 'Tags tab: Aim Assist distance tolerance must be greater than 0.' });
+    }
     if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && !resolveAimTargets(aimAssistTarget)) {
       warnings.push({ type: 'error', message: 'Aim assist has a button but no usable target. Pick a hive cell, an alliance, or a tag on the Tags tab (an alliance needs at least one cluster), or set the button to None.' });
     }
@@ -1724,7 +1738,7 @@ const FTCRobotConfigurator = () => {
       numControllers, gamepad1Role, gamepad2Role,
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
-      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg, aimHoldDistance, aimDistanceTol,
       tagMaxPower, tagSlowIn, tagSlowFloor,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
@@ -1838,6 +1852,8 @@ const FTCRobotConfigurator = () => {
     setAimAssistButton(config.aimAssistButton || 'none');
     setAimAssistTarget(config.aimAssistTarget || '');
     setAimBearingOffsetDeg(numOr(config.aimBearingOffsetDeg, 0));
+    setAimHoldDistance(Number.isFinite(Number(config.aimHoldDistance)) && config.aimHoldDistance !== '' && config.aimHoldDistance !== null && config.aimHoldDistance !== undefined ? Number(config.aimHoldDistance) : '');
+    setAimDistanceTol(numOr(config.aimDistanceTol, 3));
     setTagMaxPower(numOr(config.tagMaxPower, 0.45));
     setTagSlowIn(numOr(config.tagSlowIn, 12));
     setTagSlowFloor(numOr(config.tagSlowFloor, 0.25));
@@ -1895,7 +1911,7 @@ const FTCRobotConfigurator = () => {
       numControllers, gamepad1Role, gamepad2Role,
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
-      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg, aimHoldDistance, aimDistanceTol,
       tagMaxPower, tagSlowIn, tagSlowFloor,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
@@ -2283,7 +2299,9 @@ const FTCRobotConfigurator = () => {
         ...(hasEncoder(mm) ? { maxTicksPerSec: Number(mm.maxTicksPerSec) || 0 } : {}),
         ...(motorPIDF(mm) ? { velocityPIDF: motorPIDF(mm) } : {})
       })),
-      servos: (servos || []).map(sv => ({ hardwareName: sv.name, port: sv.port })),
+      // kind tells PathPilot which class to declare: Servo (setPosition) or
+      // CRServo (setPower). Do not infer it from macro usage.
+      servos: (servos || []).map(sv => ({ hardwareName: sv.name, port: sv.port, hub: sv.hub || 'control', kind: isContinuous(sv) ? 'crservo' : 'servo' })),
       // Sensors, so PathPilot can declare and init the ones rules read.
       sensors: (sensors || []).map(sn => {
         const info = sensorDatabase[sn.type] || {};
@@ -2313,7 +2331,7 @@ const FTCRobotConfigurator = () => {
       })),
       // Java PathPilot can paste verbatim. seeTarget/targetVisible need the
       // Limelight field plus the cluster constants in `clusterJava`.
-      aimAssist: (hasLimelight && aimAssistButton && aimAssistButton !== 'none') ? { button: aimAssistButton, target: aimAssistTarget, bearingOffsetDeg: Number(aimBearingOffsetDeg) || 0 } : null,
+      aimAssist: (hasLimelight && aimAssistButton && aimAssistButton !== 'none') ? { button: aimAssistButton, target: aimAssistTarget, bearingOffsetDeg: Number(aimBearingOffsetDeg) || 0, holdDistanceIn: aimHold() ? aimHold().distance : null, distanceTolIn: aimHold() ? aimHold().tol : null } : null,
       // Approach power limits (Tags tab). TAG_SLOW_IN / TAG_SLOW_FLOOR are already
       // in javaHelpers.tagFields; maxPower is here for a PathPilot TAG_MAX_POWER.
       tagApproach: hasLimelight ? tagApproach() : null,
@@ -4345,7 +4363,14 @@ ${(aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistT
     // Driver aim-assist (Tags tab). Offset = shooter line minus camera line, degrees.
     private static final double AIM_BEARING_OFFSET_DEG = ${Number(aimBearingOffsetDeg) || 0};
     private boolean aimLocked = false, aimSeen = false;
-    private String aimName = "";` : ''}
+    private String aimName = "";${aimHold() ? `
+    // Distance hold: while the assist button is down the range correction owns
+    // forward/back (the stick's forward is ignored), strafe stays with the driver.
+    private static final double AIM_HOLD_DISTANCE_IN = ${aimHold().distance};
+    private static final double AIM_DISTANCE_TOL_IN = ${aimHold().tol};
+    private double aimFwdCmd = 0, aimRangeIn = 0;
+    private boolean aimRangeOk = false;
+    private long aimLastMs = 0;` : ''}` : ''}
 
 ${clusterConstantsJava().join('\n')}
 ` : ''}
@@ -4996,6 +5021,7 @@ ${slowModeButton !== 'none' ? `            // Slow mode
   const tgts = aimOn ? resolveAimTargets(aimAssistTarget) : null;
   if (!aimOn || !tgts) return '';
   const multi = tgts.length > 1;
+  const hold = !!aimHold();
   return `
 
             // === AIM ASSIST ===
@@ -5020,13 +5046,37 @@ ${slowModeButton !== 'none' ? `            // Slow mode
                 }`).join('')}
                 if (aim != null) {
                     double bearing = Math.toDegrees(Math.atan2(aim[0], aim[1])) - AIM_BEARING_OFFSET_DEG;
-                    aimLocked = Math.abs(bearing) <= TAG_ANGLE_TOLERANCE;
-                    rotate = aimLocked ? 0 : clamp(bearing * TAG_TURN_GAIN, -TAG_MAX_POWER, TAG_MAX_POWER);
+                    boolean bearingOk = Math.abs(bearing) <= TAG_ANGLE_TOLERANCE;
+                    rotate = bearingOk ? 0 : clamp(bearing * TAG_TURN_GAIN, -TAG_MAX_POWER, TAG_MAX_POWER);${hold ? `
+                    // Range hold. Same shape as the approach step: proportional,
+                    // capped (Approach Power on the Tags tab), tapered in the slow
+                    // zone, a minimum so it does not stall, slew-limited so a
+                    // dropout cannot jolt. Added after the field transform, since
+                    // "toward the tag" is a robot-frame direction.
+                    aimRangeIn = aim[1];
+                    double rangeError = aim[1] - AIM_HOLD_DISTANCE_IN;
+                    aimRangeOk = Math.abs(rangeError) <= AIM_DISTANCE_TOL_IN;
+                    double remaining = Math.abs(rangeError);
+                    double cap = TAG_MAX_POWER;
+                    if (remaining < TAG_SLOW_IN) cap = TAG_SLOW_FLOOR + (TAG_MAX_POWER - TAG_SLOW_FLOOR) * (remaining / TAG_SLOW_IN);
+                    double wantFwd = aimRangeOk ? 0 : clamp(rangeError * TAG_DRIVE_GAIN, -cap, cap);
+                    if (wantFwd != 0 && Math.abs(wantFwd) < TAG_MIN_POWER) wantFwd = Math.copySign(TAG_MIN_POWER, wantFwd);
+                    long aimNow = System.currentTimeMillis();
+                    double aimDt = aimLastMs == 0 ? 0.02 : Math.min(0.25, (aimNow - aimLastMs) / 1000.0);
+                    aimLastMs = aimNow;
+                    double aimStep = TAG_RAMP_PER_S * aimDt;
+                    aimFwdCmd += clamp(wantFwd - aimFwdCmd, -aimStep, aimStep);
+                    forward = 0;   // the hold owns forward/back; strafe stays with the driver
+                    aimLocked = bearingOk && aimRangeOk;` : `
+                    aimLocked = bearingOk;`}
                     aimSeen = true;
                 } else {
-                    aimSeen = false;
+                    aimSeen = false;${hold ? `
+                    aimFwdCmd = 0; aimRangeOk = false; aimLastMs = 0;` : ''}
                 }
-            }`;
+            }${hold ? ` else {
+                aimFwdCmd = 0; aimRangeOk = false; aimLastMs = 0;
+            }` : ''}`;
 })()}
 ${driveLimitEnabled ? `
             // Drive power limiting — see DRIVE_MAX_POWER / DRIVE_RAMP_SEC above.
@@ -5060,7 +5110,7 @@ ${(() => {
             // +heading. Both sine terms were inverted here until 2026-08-18, which
             // only showed up at +/-90 degrees: at 0 and 180 sin(h) is 0, so the
             // wrong terms vanished and those headings drove correctly.
-            double rotatedForward = fieldOriented ? forward * Math.cos(heading) - strafe * Math.sin(heading) : forward;
+            double rotatedForward = (fieldOriented ? forward * Math.cos(heading) - strafe * Math.sin(heading) : forward)${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistTarget) && aimHold()) ? ' + aimFwdCmd' : ''};${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistTarget) && aimHold()) ? '   // + aim-assist distance hold, robot frame' : ''}
             double rotatedStrafe = fieldOriented ? forward * Math.sin(heading) + strafe * Math.cos(heading) : strafe;
 
             // Mecanum drive math
@@ -5179,7 +5229,7 @@ ${macros.length > 0 ? `            if (activeMacro != -1) {
             }` : ''}
 ${telemetryHeading ? `            telemetry.addData("H", "%.1f°", Math.toDegrees(heading));` : ''}
 ${(driveLayout().kind === 'mecanum' && robotOrientedButton !== 'none') ? `            telemetry.addData("Drive", fieldOriented ? "FIELD oriented" : "ROBOT oriented");` : ''}${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && driveLayout().kind === 'mecanum' && resolveAimTargets(aimAssistTarget)) ? `
-            telemetry.addData("Aim", ${getButtonCode(aimAssistButton, driverGamepad)} ? (aimLocked ? "LOCKED " + aimName : (aimSeen ? "turning " + aimName : "no target")) : "off");` : ''}
+            telemetry.addData("Aim", ${getButtonCode(aimAssistButton, driverGamepad)} ? (aimLocked ? "LOCKED " + aimName : (aimSeen ? ${aimHold() ? `"aligning " + aimName + String.format(" %.0f in", aimRangeIn)` : `"turning " + aimName`} : "no target")) : "off");` : ''}
 ${activeRules().length > 0 ? `            telemetry.addData("Rules", "${activeRules().map(r => `${javaString(r.name)}:%s`).join(' ')}", ${activeRules().map((r, i) => `rule${i + 1}On ? "ON" : "-"`).join(', ')});
 ` : ''}${telemetryAprilTag ? (hasLimelight ? `            {
                 // One line: which target is visible, how far, and how far off centre.
@@ -10001,9 +10051,19 @@ Make sure your code initializes the IMU with these orientations!
                 <input type="number" step="0.5" value={aimBearingOffsetDeg} onChange={(e) => setAimBearingOffsetDeg(parseFloat(e.target.value) || 0)}
                   className="w-20 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
                 <span className="text-gray-400">°</span>
+                <label className="text-gray-300 ml-2">Hold distance</label>
+                <input type="number" step="1" min="0" placeholder="aim only" value={aimHoldDistance}
+                  onChange={(e) => setAimHoldDistance(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                  className="w-24 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
+                <span className="text-gray-400">in ±</span>
+                <input type="number" step="0.5" min="0.5" value={aimDistanceTol} onChange={(e) => setAimDistanceTol(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                  className="w-16 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
               </div>
               <p className="text-xs text-gray-400 mt-2">
                 Hold the button while driving: the robot turns to face the target and keeps facing it, the sticks still drive forward and sideways.
+                <span className="text-gray-300"> Hold distance</span> (blank = aim only) adds a range hold: while the button is down the robot also drives to that
+                horizontal distance from the cell and keeps it, using the Approach Power numbers below; the forward stick is ignored during the hold, sideways still works
+                so the driver can slide away from a blocker. The DS shows <span className="font-mono">Aim: LOCKED</span> once both the angle and the distance are in tolerance.
                 With an alliance picked it aims at whichever of that alliance's cells is in view and upright — the nearer one if both are — so one button serves both the audience and opposite cells; a tipped cell is skipped.
                 Release and it is normal driving. Shooter offset is the angle between where the camera looks and where the shooter fires — start at 0,
                 aim at the cell, shoot; if the ball goes left of centre, make the offset more negative, right more positive, until it goes in. Mecanum drive and Limelight only.
