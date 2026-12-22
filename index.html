@@ -245,6 +245,24 @@ const FTCRobotConfigurator = () => {
   const [aimAssistButton, setAimAssistButton] = React.useState('none');
   const [aimAssistTarget, setAimAssistTarget] = React.useState('');
   const [aimBearingOffsetDeg, setAimBearingOffsetDeg] = React.useState(0);
+  const [aimHoldDistance, setAimHoldDistance] = React.useState('');   // '' = aim only
+  const [aimDistanceTol, setAimDistanceTol] = React.useState(3);
+  // Turret tab
+  const [hasTurret, setHasTurret] = React.useState(false);
+  const [turretMotorName, setTurretMotorName] = React.useState('');
+  const [turretPulleyTeeth, setTurretPulleyTeeth] = React.useState(180);
+  const [turretMotorPulleyTeeth, setTurretMotorPulleyTeeth] = React.useState(20);
+  const [turretTicksPerDeg, setTurretTicksPerDeg] = React.useState('');   // '' = pulley calculation
+  const [turretHomeSwitch, setTurretHomeSwitch] = React.useState('none');
+  const [turretHomeAngleDeg, setTurretHomeAngleDeg] = React.useState(0);
+  const [turretMinDeg, setTurretMinDeg] = React.useState(-200);
+  const [turretMaxDeg, setTurretMaxDeg] = React.useState(200);
+  const [turretGain, setTurretGain] = React.useState(0.02);
+  const [turretMaxPower, setTurretMaxPower] = React.useState(0.6);
+  const [turretMinPower, setTurretMinPower] = React.useState(0.08);
+  const [turretTolDeg, setTurretTolDeg] = React.useState(1);
+  const [turretOffsetDeg, setTurretOffsetDeg] = React.useState(0);
+  const [turretTarget, setTurretTarget] = React.useState('any');
   const [tagMaxPower, setTagMaxPower] = React.useState(0.45);
   const [tagSlowIn, setTagSlowIn] = React.useState(12);
   const [tagSlowFloor, setTagSlowFloor] = React.useState(0.25);
@@ -844,6 +862,39 @@ const FTCRobotConfigurator = () => {
     const slowIn = Math.max(0, num(tagSlowIn, 12));
     const slowFloor = Math.min(maxPower, Math.max(0.08, num(tagSlowFloor, 0.25)));
     return { maxPower, slowIn, slowFloor };
+  };
+  // Aim-assist distance hold (Tags tab). null = aim only.
+  const aimHold = () => {
+    const d = Number(aimHoldDistance);
+    if (aimHoldDistance === '' || aimHoldDistance === null || aimHoldDistance === undefined || !Number.isFinite(d) || d <= 0) return null;
+    const t = Number(aimDistanceTol);
+    return { distance: d, tol: Number.isFinite(t) && t > 0 ? t : 3 };
+  };
+  // Turret (Turret tab). null when off or the motor is not configured.
+  // Angle convention: 0 = turret facing robot-forward, positive = clockwise
+  // seen from above (to the right), the same sense as the camera bearing.
+  const turretCfg = () => {
+    if (!hasTurret) return null;
+    const m = (auxMotors || []).find(x => x.name === turretMotorName);
+    if (!m) return null;
+    const specs = motorSpecs(m);
+    const ticksPerRev = Number(specs.ticksPerRev) || 0;
+    const ratio = (Number(turretPulleyTeeth) || 0) / (Number(turretMotorPulleyTeeth) || 1);
+    const calc = ticksPerRev * ratio / 360;
+    const measured = Number(turretTicksPerDeg) > 0 ? Number(turretTicksPerDeg) : null;
+    const homeS = turretHomeSwitch && turretHomeSwitch !== 'none'
+      ? (sensors || []).find(x => x.name === turretHomeSwitch && ['touch', 'limit'].includes((sensorDatabase[x.type] || {}).type)) || null
+      : null;
+    const n = (v, d) => (Number.isFinite(Number(v)) && v !== '' && v !== null) ? Number(v) : d;
+    return {
+      motor: m, var: javaVarName(m.name), ticksPerRev, ratio, calcTicksPerDeg: calc,
+      ticksPerDeg: measured || calc, ticksSource: measured ? 'measured' : 'pulleys',
+      home: homeS, homeVar: homeS ? javaVarName(homeS.name) : null, homeAngleDeg: n(turretHomeAngleDeg, 0),
+      minDeg: n(turretMinDeg, -200), maxDeg: n(turretMaxDeg, 200),
+      gain: n(turretGain, 0.02), maxPower: Math.min(1, Math.max(0.05, n(turretMaxPower, 0.6))),
+      minPower: Math.max(0, n(turretMinPower, 0.08)), tolDeg: Math.max(0.1, n(turretTolDeg, 1)),
+      offsetDeg: n(turretOffsetDeg, 0), target: turretTarget || 'any'
+    };
   };
   const tagFieldsJava = () => [
     '    // Camera pitch, degrees, + = optical axis tilted up (Limelight tab). seeTarget',
@@ -1456,6 +1507,26 @@ const FTCRobotConfigurator = () => {
       if (!(sf >= 0.08 && sf <= mp)) warnings.push({ type: 'error', message: 'Tags tab: Power at the target must be between 0.08 and the approach max power.' });
       if (mp >= 0.1 && mp <= 1 && mp > 0.7) warnings.push({ type: 'warning', message: `Tags tab: approach max power ${mp} is high. Fine for pushing through traffic; expect overshoot on an open field unless Slow-down distance is 8 in or more.` });
     }
+    if (hasTurret) {
+      const m = (auxMotors || []).find(x => x.name === turretMotorName);
+      if (!m) warnings.push({ type: 'error', message: 'Turret tab: pick the turret motor (it must be one of the auxiliary motors in the Motors tab).' });
+      else if (!hasEncoder(m)) warnings.push({ type: 'error', message: `Turret tab: motor "${m.name}" has no encoder connected. The turret needs one for its angle — tick Encoder connected in the Motors tab.` });
+      const tc = turretCfg();
+      if (tc && !(tc.ticksPerDeg > 0)) warnings.push({ type: 'error', message: 'Turret tab: ticks per degree is 0 — set the pulley teeth, or type a measured value.' });
+      if (tc && !(tc.maxDeg > tc.minDeg)) warnings.push({ type: 'error', message: 'Turret tab: the max angle must be greater than the min angle.' });
+      if (tc && (tc.maxDeg - tc.minDeg) < 360) warnings.push({ type: 'warning', message: `Turret tab: the turret can only sweep ${tc.maxDeg - tc.minDeg}°, so some directions are unreachable. ±200 or more gives full coverage with unwind room.` });
+      if (tc && tc.minPower >= tc.maxPower) warnings.push({ type: 'error', message: 'Turret tab: min power must be below max power.' });
+      if (turretHomeSwitch && turretHomeSwitch !== 'none' && tc && !tc.home) warnings.push({ type: 'error', message: `Turret tab: home switch "${turretHomeSwitch}" is not a touch/limit sensor in the Sensors tab.` });
+      if (!hasLimelight) warnings.push({ type: 'warning', message: 'Turret tab: the Limelight is off, so the Turret Test can only do MANUAL / HOLD / UNWIND — no tracking.' });
+      if (tc && tc.target !== 'any' && hasLimelight && !resolveAimTargets(tc.target)) warnings.push({ type: 'error', message: `Turret tab: tracking target "${tc.target}" no longer exists in the Tags tab.` });
+      const mc = (motorControls || {})[turretMotorName];
+      if (m && mc && mc.control && mc.control !== 'none') warnings.push({ type: 'warning', message: `Turret motor "${m.name}" also has a Controls-tab control. Fine for a manual override, but the TeleOp will not yet track with it — that comes after the Turret Test.` });
+    }
+    if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && aimHoldDistance !== '' && aimHoldDistance !== null && aimHoldDistance !== undefined) {
+      const d = Number(aimHoldDistance), t = Number(aimDistanceTol);
+      if (!(d > 0)) warnings.push({ type: 'error', message: 'Tags tab: Aim Assist hold distance must be a positive number of inches, or blank for aim only.' });
+      if (!(t > 0)) warnings.push({ type: 'error', message: 'Tags tab: Aim Assist distance tolerance must be greater than 0.' });
+    }
     if (hasLimelight && aimAssistButton && aimAssistButton !== 'none' && !resolveAimTargets(aimAssistTarget)) {
       warnings.push({ type: 'error', message: 'Aim assist has a button but no usable target. Pick a hive cell, an alliance, or a tag on the Tags tab (an alliance needs at least one cluster), or set the button to None.' });
     }
@@ -1724,8 +1795,10 @@ const FTCRobotConfigurator = () => {
       numControllers, gamepad1Role, gamepad2Role,
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
-      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg, aimHoldDistance, aimDistanceTol,
       tagMaxPower, tagSlowIn, tagSlowFloor,
+      hasTurret, turretMotorName, turretPulleyTeeth, turretMotorPulleyTeeth, turretTicksPerDeg, turretHomeSwitch, turretHomeAngleDeg,
+      turretMinDeg, turretMaxDeg, turretGain, turretMaxPower, turretMinPower, turretTolDeg, turretOffsetDeg, turretTarget,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
       telemetryServos, telemetryDistanceSensors, telemetryColorSensors,
@@ -1838,6 +1911,23 @@ const FTCRobotConfigurator = () => {
     setAimAssistButton(config.aimAssistButton || 'none');
     setAimAssistTarget(config.aimAssistTarget || '');
     setAimBearingOffsetDeg(numOr(config.aimBearingOffsetDeg, 0));
+    setAimHoldDistance(Number.isFinite(Number(config.aimHoldDistance)) && config.aimHoldDistance !== '' && config.aimHoldDistance !== null && config.aimHoldDistance !== undefined ? Number(config.aimHoldDistance) : '');
+    setAimDistanceTol(numOr(config.aimDistanceTol, 3));
+    setHasTurret(!!config.hasTurret);
+    setTurretMotorName(config.turretMotorName || '');
+    setTurretPulleyTeeth(numOr(config.turretPulleyTeeth, 180));
+    setTurretMotorPulleyTeeth(numOr(config.turretMotorPulleyTeeth, 20));
+    setTurretTicksPerDeg(Number(config.turretTicksPerDeg) > 0 ? Number(config.turretTicksPerDeg) : '');
+    setTurretHomeSwitch(config.turretHomeSwitch || 'none');
+    setTurretHomeAngleDeg(numOr(config.turretHomeAngleDeg, 0));
+    setTurretMinDeg(numOr(config.turretMinDeg, -200));
+    setTurretMaxDeg(numOr(config.turretMaxDeg, 200));
+    setTurretGain(numOr(config.turretGain, 0.02));
+    setTurretMaxPower(numOr(config.turretMaxPower, 0.6));
+    setTurretMinPower(numOr(config.turretMinPower, 0.08));
+    setTurretTolDeg(numOr(config.turretTolDeg, 1));
+    setTurretOffsetDeg(numOr(config.turretOffsetDeg, 0));
+    setTurretTarget(config.turretTarget || 'any');
     setTagMaxPower(numOr(config.tagMaxPower, 0.45));
     setTagSlowIn(numOr(config.tagSlowIn, 12));
     setTagSlowFloor(numOr(config.tagSlowFloor, 0.25));
@@ -1895,8 +1985,10 @@ const FTCRobotConfigurator = () => {
       numControllers, gamepad1Role, gamepad2Role,
       driveForwardBack, driveStrafe, driveRotate, resetHeadingButton,
       slowModeButton, slowModeSpeed, driveLimitEnabled, driveMaxPower, driveRampMs,
-      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg,
+      aimAssistButton, aimAssistTarget, aimBearingOffsetDeg, aimHoldDistance, aimDistanceTol,
       tagMaxPower, tagSlowIn, tagSlowFloor,
+      hasTurret, turretMotorName, turretPulleyTeeth, turretMotorPulleyTeeth, turretTicksPerDeg, turretHomeSwitch, turretHomeAngleDeg,
+      turretMinDeg, turretMaxDeg, turretGain, turretMaxPower, turretMinPower, turretTolDeg, turretOffsetDeg, turretTarget,
       robotOrientedButton, motorControls, servoControls,
       telemetryHeading, telemetryAprilTag, telemetryDriveMotors, telemetryAuxMotors,
       telemetryServos, telemetryDistanceSensors, telemetryColorSensors,
@@ -2315,10 +2407,18 @@ const FTCRobotConfigurator = () => {
       })),
       // Java PathPilot can paste verbatim. seeTarget/targetVisible need the
       // Limelight field plus the cluster constants in `clusterJava`.
-      aimAssist: (hasLimelight && aimAssistButton && aimAssistButton !== 'none') ? { button: aimAssistButton, target: aimAssistTarget, bearingOffsetDeg: Number(aimBearingOffsetDeg) || 0 } : null,
+      aimAssist: (hasLimelight && aimAssistButton && aimAssistButton !== 'none') ? { button: aimAssistButton, target: aimAssistTarget, bearingOffsetDeg: Number(aimBearingOffsetDeg) || 0, holdDistanceIn: aimHold() ? aimHold().distance : null, distanceTolIn: aimHold() ? aimHold().tol : null } : null,
       // Approach power limits (Tags tab). TAG_SLOW_IN / TAG_SLOW_FLOOR are already
       // in javaHelpers.tagFields; maxPower is here for a PathPilot TAG_MAX_POWER.
       tagApproach: hasLimelight ? tagApproach() : null,
+      turret: (() => {
+        const tc = turretCfg();
+        if (!tc) return null;
+        return { present: true, motor: tc.motor.name, ticksPerDeg: tc.ticksPerDeg, ticksSource: tc.ticksSource,
+          homeSwitch: tc.home ? tc.home.name : null, homeAngleDeg: tc.homeAngleDeg, minDeg: tc.minDeg, maxDeg: tc.maxDeg,
+          gain: tc.gain, maxPower: tc.maxPower, minPower: tc.minPower, tolDeg: tc.tolDeg, shooterOffsetDeg: tc.offsetDeg,
+          cameraOnTurret: true, target: tc.target };
+      })(),
       javaHelpers: {
         ...(rulesNeedColor() ? { seesColor: RULE_SEES_COLOR_JAVA } : {}),
         ...(rulesNeedHue() ? { seesHue: RULE_SEES_HUE_JAVA } : {}),
@@ -3306,6 +3406,297 @@ const FTCRobotConfigurator = () => {
   // Includes a PORT SCAN so "which port is my pod actually on" is something you
   // read off the screen instead of deduce.
   // ------------------------------------------------------------------
+
+  const generateTurretTest = () => {
+    const tc = turretCfg();
+    if (!hasTurret) return '// The turret is off. Turn it on in the Turret tab and pick its motor.';
+    if (!tc) return '// Turret tab: pick the turret motor (one of the auxiliary motors in the Motors tab).';
+    const className = javaClassName(robotName, 'TurretTest');
+    const ll = !!hasLimelight;
+    const tgts = (ll && tc.target !== 'any') ? resolveAimTargets(tc.target) : null;
+    const tgtLabel = tc.target === 'any' ? 'any visible tag' : (tgts ? tgts.map(t => t.name).join(' / ') : 'any visible tag');
+    const needClusters = ll && (clusters || []).length > 0;
+    const L = [];
+    const P = (...xs) => xs.forEach(x => L.push(x));
+    P('package org.firstinspires.ftc.teamcode;',
+      '',
+      'import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;',
+      'import com.qualcomm.robotcore.eventloop.opmode.TeleOp;',
+      'import com.qualcomm.robotcore.hardware.DcMotor;',
+      'import com.qualcomm.robotcore.hardware.DcMotorEx;',
+      'import com.qualcomm.robotcore.hardware.DcMotorSimple;');
+    if (tc.home) P('import com.qualcomm.robotcore.hardware.TouchSensor;');
+    if (ll) P('import com.qualcomm.hardware.limelightvision.LLResult;',
+              'import com.qualcomm.hardware.limelightvision.LLResultTypes;',
+              'import com.qualcomm.hardware.limelightvision.Limelight3A;',
+              'import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;',
+              'import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;',
+              'import java.util.List;');
+    P('import com.qualcomm.robotcore.util.ElapsedTime;',
+      'import com.qualcomm.robotcore.util.RobotLog;',
+      'import java.util.Locale;',
+      '',
+      '/**',
+      ` * ${className} — generated by BotBuilder from the "${javaString(robotName)}" configuration.`,
+      ' *',
+      ' * Bench test for the turret: one motor with an encoder' + (tc.home ? ', a home switch' : '') + (ll ? ' and the Limelight' : '') + '.',
+      ' * Nothing else on the robot is touched, so it runs on a bare turret on the desk',
+      ' * with a hand-held AprilTag.',
+      ' *',
+      ' * ANGLES: 0 = turret facing robot-forward, positive = clockwise seen from above',
+      ' * (the same sense as the camera: a tag to the RIGHT has a positive bearing, and',
+      ' * the turret turns positive to centre it). If MANUAL shows the angle going the',
+      ' * wrong way, tick Reverse on this motor in the Motors tab — do not fix it here.',
+      ' *',
+      ' * MODES (D-pad left / right)',
+      ...(tc.home ? [' *   HOME     drives slowly toward the home switch; when it trips the angle is set',
+      ` *            to ${tc.homeAngleDeg}° (Turret tab) and the mode drops to MANUAL.`] : []),
+      ' *   MANUAL   left stick X slews the target (60°/s), bumpers ±5°, D-pad up/down ±1°.',
+      ' *            Use it to find the real limits and check the angle sense.',
+      ` *   TRACK    the turret follows ${tgtLabel}: target = angle + bearing − shooter offset.`,
+      ' *            Tag hidden → it holds where it was. Watch "lock" and the error line;',
+      ' *            hunting means gain too high or belt slop, lag means gain too low.',
+      ' *   HOLD     camera ignored, holds the last target (stick still nudges it).',
+      ' *            Turn the chassis by hand: the turret should NOT move.',
+      ' *   UNWIND   LB sends it to angle−180, RB to angle+180. Confirms the limit',
+      ' *            logic: a target past a soft limit is reached the long way round',
+      ' *            (±360) when that is in range, otherwise clamped.',
+      ' *',
+      ' * CONTROLS',
+      ' *   B      zero here — current position becomes 0°' + (tc.home ? ' (HOME does this properly)' : ''),
+      ' *   X      measure ticks/degree: press once, turn the turret ONE full turn by',
+      ' *          hand (the motor floats), press again. Type the result into the',
+      ' *          Turret tab "measured ticks per degree".',
+      ' *   A      log a capture row (angle, ticks, bearing, range, tag id)',
+      ' *   Back   reset the log counter',
+      ' *',
+      ' * LOG: one row per loop under the tag "BBTurret" (T, time, angle, target, power,',
+      ' * bearing, seen), plus CAP rows for A and a CAL row for the X measurement.',
+      ' */',
+      `@TeleOp(name = "${javaString(className)}", group = "BotBuilder")`,
+      `public class ${className} extends LinearOpMode {`,
+      '',
+      '    // ---- Turret tab ----',
+      `    private static final double TURRET_TICKS_PER_DEG = ${Number(tc.ticksPerDeg.toFixed(4))};   // ${tc.ticksSource === 'measured' ? 'measured' : `${tc.ticksPerRev} ticks/rev × ${tc.ratio.toFixed(3)} (pulleys) ÷ 360`}`,
+      `    private static final double TURRET_MIN_DEG = ${tc.minDeg};`,
+      `    private static final double TURRET_MAX_DEG = ${tc.maxDeg};`,
+      `    private static final double TURRET_GAIN = ${tc.gain};        // power per degree of error`,
+      `    private static final double TURRET_MAX_POWER = ${tc.maxPower};`,
+      `    private static final double TURRET_MIN_POWER = ${tc.minPower};  // below this it stalls and twitches`,
+      `    private static final double TURRET_TOL_DEG = ${tc.tolDeg};`,
+      `    private static final double TURRET_OFFSET_DEG = ${tc.offsetDeg};   // shooter line minus camera line`,
+      `    private static final double HOME_ANGLE_DEG = ${tc.homeAngleDeg};`,
+      '    private static final double HOME_POWER = 0.15;',
+      '    private static final double MANUAL_DEG_PER_S = 60;',
+      '    private static final double TAG_ANGLE_TOLERANCE = 2.0;',
+      `    private static final String[] MODES = { ${tc.home ? '"HOME", ' : ''}"MANUAL", "TRACK", "HOLD", "UNWIND" };`,
+      '    private static final String LOG_TAG = "BBTurret";',
+      '');
+    if (ll) {
+      P(...tagFieldsJava());
+      if (needClusters) P(...clusterConstantsJava());
+      else P('    private static final double[] NO_OFFSETS = { 0, 0, 0, 0 };');
+      P('');
+    }
+    P(`    private DcMotorEx turret;   // "${javaString(tc.motor.name)}", ${tc.motor.hub || 'control'} hub port ${tc.motor.port}`);
+    if (tc.home) P(`    private TouchSensor home;   // "${javaString(tc.home.name)}"`);
+    if (ll) P('    private Limelight3A limelight;');
+    P('',
+      `    private int mode = ${tc.home ? 0 : 0};`,
+      '    private int zeroTicks = 0;         // encoder reading that means 0°',
+      '    private double targetDeg = 0;',
+      '    private double power = 0;',
+      '    private boolean measuring = false;',
+      '    private int measureStart = 0;',
+      '    private double measuredTpd = 0;',
+      '    private boolean homed = ' + (tc.home ? 'false' : 'true') + ';',
+      '    private int logRows = 0, caps = 0;',
+      '    private boolean prevL, prevR, prevA, prevB, prevX, prevLB, prevRB, prevUp, prevDown, prevBack;',
+      '    private final ElapsedTime runTime = new ElapsedTime();',
+      '    private final ElapsedTime loopTimer = new ElapsedTime();',
+      '',
+      '    @Override',
+      '    public void runOpMode() {',
+      `        turret = hardwareMap.get(DcMotorEx.class, "${javaString(tc.motor.name)}");`,
+      `        turret.setDirection(DcMotorSimple.Direction.${tc.motor.reversed ? 'REVERSE' : 'FORWARD'});`,
+      '        turret.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);',
+      '        turret.setMode(DcMotor.RunMode.RUN_WITHOUT_ENCODER);   // we read the encoder; we drive by power',
+      '        turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);');
+    if (tc.home) P(`        home = hardwareMap.get(TouchSensor.class, "${javaString(tc.home.name)}");`);
+    if (ll) P('        limelight = hardwareMap.get(Limelight3A.class, "limelight");',
+              '        limelight.pipelineSwitch(0);',
+              '        limelight.start();');
+    P('',
+      `        telemetry.addLine("${javaString(className)} ready");`,
+      tc.home ? '        telemetry.addLine("Starts in HOME: it will seek the switch. Keep hands clear.");'
+              : '        telemetry.addLine("Point the turret straight ahead before START: that is 0°.");',
+      '        telemetry.addLine("D-pad L/R mode · B zero · X measure ticks/deg · A capture");',
+      '        telemetry.update();',
+      '        waitForStart();',
+      '        runTime.reset();',
+      '',
+      '        while (opModeIsActive()) {',
+      '            double dt = Math.min(0.25, loopTimer.seconds());',
+      '            loopTimer.reset();',
+      '            int ticks = turret.getCurrentPosition() - zeroTicks;',
+      '            double angle = ticks / TURRET_TICKS_PER_DEG;',
+      '',
+      '            // ---- buttons (edges) ----',
+      '            boolean l = gamepad1.dpad_left, r = gamepad1.dpad_right, up = gamepad1.dpad_up, down = gamepad1.dpad_down;',
+      '            boolean a = gamepad1.a, b = gamepad1.b, x = gamepad1.x, lb = gamepad1.left_bumper, rb = gamepad1.right_bumper, back = gamepad1.back;',
+      '            if (l && !prevL) mode = (mode + MODES.length - 1) % MODES.length;',
+      '            if (r && !prevR) mode = (mode + 1) % MODES.length;',
+      '            if (b && !prevB) { zeroTicks = turret.getCurrentPosition(); ticks = 0; angle = 0; targetDeg = 0; homed = true; }',
+      '            if (x && !prevX) {',
+      '                if (!measuring) {',
+      '                    measuring = true; measureStart = turret.getCurrentPosition();',
+      '                    turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);',
+      '                } else {',
+      '                    measuring = false;',
+      '                    int delta = turret.getCurrentPosition() - measureStart;',
+      '                    measuredTpd = Math.abs(delta) / 360.0;',
+      '                    turret.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);',
+      '                    targetDeg = angle;   // do not spring back to the old target',
+      '                    RobotLog.ii(LOG_TAG, String.format(Locale.US, "CAL,ticksPerDeg,%.4f,ticksPerTurn,%d", measuredTpd, Math.abs(delta)));',
+      '                }',
+      '            }',
+      '            if (back && !prevBack) { logRows = 0; caps = 0; }',
+      '',
+      '            // ---- camera ----',
+      '            boolean seen = false; double bearing = 0, range = 0; String tagName = "";');
+    if (ll) {
+      if (tgts) {
+        P('            {',
+          '                double[] aim = null;');
+        tgts.forEach(t => P('                {',
+          `                    double[] c = seeTarget(${t.javaIds}, NO_OFFSETS, NO_OFFSETS, ${t.upright});`,
+          `                    if (c != null && (aim == null || c[1] < aim[1])) { aim = c; tagName = "${javaString(t.name)}"; }`,
+          '                }'));
+        P('                if (aim != null) { seen = true; bearing = Math.toDegrees(Math.atan2(aim[0], aim[1])); range = aim[1]; }',
+          '            }');
+      } else {
+        P('            {',
+          '                double[] any = anyTag();',
+          '                if (any != null) { seen = true; bearing = any[0]; range = any[1]; tagName = "tag " + (int) any[2]; }',
+          '            }');
+      }
+    }
+    P('            boolean locked = seen && Math.abs(bearing - TURRET_OFFSET_DEG) <= TAG_ANGLE_TOLERANCE;',
+      '            if (a && !prevA) {',
+      '                caps++;',
+      '                RobotLog.ii(LOG_TAG, String.format(Locale.US, "CAP,%d,%.3f,%.2f,%d,%s,%.2f,%.1f,%s", caps, runTime.seconds(), angle, ticks, seen ? "1" : "0", bearing, range, tagName));',
+      '            }',
+      '',
+      '            // ---- mode logic: decide targetDeg ----',
+      '            String m = MODES[mode];',
+      '            boolean homing = false;');
+    if (tc.home) {
+      P('            if (m.equals("HOME")) {',
+        '                homing = true;',
+        '                if (home.isPressed()) {',
+        '                    zeroTicks = turret.getCurrentPosition() - (int) Math.round(HOME_ANGLE_DEG * TURRET_TICKS_PER_DEG);',
+        '                    ticks = turret.getCurrentPosition() - zeroTicks; angle = ticks / TURRET_TICKS_PER_DEG;',
+        '                    targetDeg = angle; homed = true; mode = 1;   // MANUAL',
+        '                    homing = false;',
+        '                }',
+        '            }');
+    }
+    P('            if (m.equals("MANUAL") || m.equals("HOLD")) {',
+      '                targetDeg += gamepad1.left_stick_x * MANUAL_DEG_PER_S * dt;',
+      '                if (lb && !prevLB) targetDeg -= 5;',
+      '                if (rb && !prevRB) targetDeg += 5;',
+      '                if (up && !prevUp) targetDeg += 1;',
+      '                if (down && !prevDown) targetDeg -= 1;',
+      '            } else if (m.equals("TRACK")) {',
+      '                if (seen) targetDeg = resolveTarget(angle, angle + bearing - TURRET_OFFSET_DEG);',
+      '                // not seen: hold where we were',
+      '            } else if (m.equals("UNWIND")) {',
+      '                if (lb && !prevLB) targetDeg = resolveTarget(angle, angle - 180);',
+      '                if (rb && !prevRB) targetDeg = resolveTarget(angle, angle + 180);',
+      '            }',
+      '            targetDeg = Math.max(TURRET_MIN_DEG, Math.min(TURRET_MAX_DEG, targetDeg));',
+      '',
+      '            // ---- control ----',
+      '            double err = targetDeg - angle;',
+      '            if (measuring) power = 0;',
+      '            else if (homing) power = -HOME_POWER;   // toward the switch; mount it on the negative side or flip HOME_POWER',
+      '            else if (Math.abs(err) <= TURRET_TOL_DEG) power = 0;',
+      '            else {',
+      '                power = clamp(err * TURRET_GAIN, -TURRET_MAX_POWER, TURRET_MAX_POWER);',
+      '                if (Math.abs(power) < TURRET_MIN_POWER) power = Math.copySign(TURRET_MIN_POWER, power);',
+      '            }',
+      '            // hard stop just past the soft limits, whatever the mode asked for',
+      '            if (homed && angle > TURRET_MAX_DEG + 5 && power > 0) power = 0;',
+      '            if (homed && angle < TURRET_MIN_DEG - 5 && power < 0) power = 0;',
+      '            turret.setPower(power);',
+      '',
+      '            prevL = l; prevR = r; prevA = a; prevB = b; prevX = x; prevLB = lb; prevRB = rb; prevUp = up; prevDown = down; prevBack = back;',
+      '',
+      '            // ---- log + telemetry ----',
+      '            if (logRows < 30000) { logRows++; RobotLog.ii(LOG_TAG, String.format(Locale.US, "T,%.3f,%.2f,%.2f,%.2f,%.2f,%s", runTime.seconds(), angle, targetDeg, power, bearing, seen ? "1" : "0")); }',
+      '            telemetry.addData("Mode", "%s   (D-pad L/R)", m);',
+      '            telemetry.addData("Angle", "%.1f°  (%d ticks)%s", angle, ticks, homed ? "" : "   NOT HOMED");',
+      '            telemetry.addData("Target", "%.1f°   err %.1f°   power %.2f", targetDeg, err, power);',
+      '            telemetry.addData("Limits", "%.0f° to %.0f°", TURRET_MIN_DEG, TURRET_MAX_DEG);',
+      ll ? `            telemetry.addData("Tag", seen ? String.format(Locale.US, "%s  bearing %.1f°  range %.1f in  %s", tagName, bearing, range, locked ? "LOCKED" : "") : "none  (${tgtLabel})");` : '            telemetry.addLine("Limelight off in BotBuilder — no tracking");',
+      '            telemetry.addData("Ticks/deg", "%.4f in use%s", TURRET_TICKS_PER_DEG, measuredTpd > 0 ? String.format(Locale.US, "   measured %.4f — type into Turret tab", measuredTpd) : (measuring ? "   MEASURING: turn one full turn by hand, press X" : ""));',
+      '            if (m.equals("MANUAL")) telemetry.addLine("stick X slew · LB/RB ±5° · D-pad U/D ±1°");',
+      '            if (m.equals("TRACK")) telemetry.addLine("wave the tag; hide it and the turret should hold");',
+      '            if (m.equals("HOLD")) telemetry.addLine("turn the chassis by hand: turret must stay put");',
+      '            if (m.equals("UNWIND")) telemetry.addLine("LB → angle−180   RB → angle+180");',
+      '            telemetry.addData("Log", "%d rows, %d captures   (A capture, Back reset)", logRows, caps);',
+      '            telemetry.addData("Loop", "%d ms", (int) (dt * 1000));',
+      '            telemetry.update();',
+      '        }',
+      '        turret.setPower(0);',
+      '    }',
+      '',
+      '    /**',
+      '     * Pick the reachable version of a wanted angle. The turret can get to',
+      '     * wanted, wanted+360 or wanted-360 if they lie inside the soft limits;',
+      '     * take the one nearest the current angle. None in range → clamp.',
+      '     */',
+      '    private static double resolveTarget(double current, double wanted) {',
+      '        double best = Double.NaN;',
+      '        for (int k = -1; k <= 1; k++) {',
+      '            double cand = wanted + 360 * k;',
+      '            if (cand < TURRET_MIN_DEG || cand > TURRET_MAX_DEG) continue;',
+      '            if (Double.isNaN(best) || Math.abs(cand - current) < Math.abs(best - current)) best = cand;',
+      '        }',
+      '        if (Double.isNaN(best)) best = Math.max(TURRET_MIN_DEG, Math.min(TURRET_MAX_DEG, wanted));',
+      '        return best;',
+      '    }',
+      '',
+      '    private static double clamp(double v, double lo, double hi) {',
+      '        return v < lo ? lo : (v > hi ? hi : v);',
+      '    }');
+    if (ll) {
+      P('',
+        '    /** Nearest visible tag of ANY id: { bearingDeg, horizontalIn, id }, or null. For a hand-held tag on the bench. */',
+        '    private double[] anyTag() {',
+        '        if (limelight == null) return null;',
+        '        LLResult r = limelight.getLatestResult();',
+        '        List<LLResultTypes.FiducialResult> dets = (r != null && r.isValid()) ? r.getFiducialResults() : null;',
+        '        if (dets == null) return null;',
+        '        double pitch = Math.toRadians(LIMELIGHT_PITCH_DEG), cosP = Math.cos(pitch), sinP = Math.sin(pitch);',
+        '        double[] best = null;',
+        '        for (LLResultTypes.FiducialResult d : dets) {',
+        '            Pose3D p = d.getTargetPoseCameraSpace();',
+        '            if (p == null) continue;',
+        '            double x = p.getPosition().x * 39.3701, y = p.getPosition().y * 39.3701, z = p.getPosition().z * 39.3701;',
+        '            double h = z * cosP + y * sinP;',
+        '            double[] c = { Math.toDegrees(Math.atan2(x, h)), h, d.getFiducialId() };',
+        '            if (best == null || h < best[1]) best = c;',
+        '        }',
+        '        return best;',
+        '    }',
+        '',
+        ...SEE_TARGET_JAVA);
+    }
+    P('}');
+    return L.join('\n');
+  };
+
   const generateOdometryCalibration = () => {
     if (!hasOdometry) {
       return '// This robot is configured without odometry pods.\n' +
@@ -4347,7 +4738,14 @@ ${(aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistT
     // Driver aim-assist (Tags tab). Offset = shooter line minus camera line, degrees.
     private static final double AIM_BEARING_OFFSET_DEG = ${Number(aimBearingOffsetDeg) || 0};
     private boolean aimLocked = false, aimSeen = false;
-    private String aimName = "";` : ''}
+    private String aimName = "";${aimHold() ? `
+    // Distance hold: while the assist button is down the range correction owns
+    // forward/back (the stick's forward is ignored), strafe stays with the driver.
+    private static final double AIM_HOLD_DISTANCE_IN = ${aimHold().distance};
+    private static final double AIM_DISTANCE_TOL_IN = ${aimHold().tol};
+    private double aimFwdCmd = 0, aimRangeIn = 0;
+    private boolean aimRangeOk = false;
+    private long aimLastMs = 0;` : ''}` : ''}
 
 ${clusterConstantsJava().join('\n')}
 ` : ''}
@@ -4998,6 +5396,7 @@ ${slowModeButton !== 'none' ? `            // Slow mode
   const tgts = aimOn ? resolveAimTargets(aimAssistTarget) : null;
   if (!aimOn || !tgts) return '';
   const multi = tgts.length > 1;
+  const hold = !!aimHold();
   return `
 
             // === AIM ASSIST ===
@@ -5022,13 +5421,37 @@ ${slowModeButton !== 'none' ? `            // Slow mode
                 }`).join('')}
                 if (aim != null) {
                     double bearing = Math.toDegrees(Math.atan2(aim[0], aim[1])) - AIM_BEARING_OFFSET_DEG;
-                    aimLocked = Math.abs(bearing) <= TAG_ANGLE_TOLERANCE;
-                    rotate = aimLocked ? 0 : clamp(bearing * TAG_TURN_GAIN, -TAG_MAX_POWER, TAG_MAX_POWER);
+                    boolean bearingOk = Math.abs(bearing) <= TAG_ANGLE_TOLERANCE;
+                    rotate = bearingOk ? 0 : clamp(bearing * TAG_TURN_GAIN, -TAG_MAX_POWER, TAG_MAX_POWER);${hold ? `
+                    // Range hold. Same shape as the approach step: proportional,
+                    // capped (Approach Power on the Tags tab), tapered in the slow
+                    // zone, a minimum so it does not stall, slew-limited so a
+                    // dropout cannot jolt. Added after the field transform, since
+                    // "toward the tag" is a robot-frame direction.
+                    aimRangeIn = aim[1];
+                    double rangeError = aim[1] - AIM_HOLD_DISTANCE_IN;
+                    aimRangeOk = Math.abs(rangeError) <= AIM_DISTANCE_TOL_IN;
+                    double remaining = Math.abs(rangeError);
+                    double cap = TAG_MAX_POWER;
+                    if (remaining < TAG_SLOW_IN) cap = TAG_SLOW_FLOOR + (TAG_MAX_POWER - TAG_SLOW_FLOOR) * (remaining / TAG_SLOW_IN);
+                    double wantFwd = aimRangeOk ? 0 : clamp(rangeError * TAG_DRIVE_GAIN, -cap, cap);
+                    if (wantFwd != 0 && Math.abs(wantFwd) < TAG_MIN_POWER) wantFwd = Math.copySign(TAG_MIN_POWER, wantFwd);
+                    long aimNow = System.currentTimeMillis();
+                    double aimDt = aimLastMs == 0 ? 0.02 : Math.min(0.25, (aimNow - aimLastMs) / 1000.0);
+                    aimLastMs = aimNow;
+                    double aimStep = TAG_RAMP_PER_S * aimDt;
+                    aimFwdCmd += clamp(wantFwd - aimFwdCmd, -aimStep, aimStep);
+                    forward = 0;   // the hold owns forward/back; strafe stays with the driver
+                    aimLocked = bearingOk && aimRangeOk;` : `
+                    aimLocked = bearingOk;`}
                     aimSeen = true;
                 } else {
-                    aimSeen = false;
+                    aimSeen = false;${hold ? `
+                    aimFwdCmd = 0; aimRangeOk = false; aimLastMs = 0;` : ''}
                 }
-            }`;
+            }${hold ? ` else {
+                aimFwdCmd = 0; aimRangeOk = false; aimLastMs = 0;
+            }` : ''}`;
 })()}
 ${driveLimitEnabled ? `
             // Drive power limiting — see DRIVE_MAX_POWER / DRIVE_RAMP_SEC above.
@@ -5062,7 +5485,7 @@ ${(() => {
             // +heading. Both sine terms were inverted here until 2026-08-18, which
             // only showed up at +/-90 degrees: at 0 and 180 sin(h) is 0, so the
             // wrong terms vanished and those headings drove correctly.
-            double rotatedForward = fieldOriented ? forward * Math.cos(heading) - strafe * Math.sin(heading) : forward;
+            double rotatedForward = (fieldOriented ? forward * Math.cos(heading) - strafe * Math.sin(heading) : forward)${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistTarget) && aimHold()) ? ' + aimFwdCmd' : ''};${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && resolveAimTargets(aimAssistTarget) && aimHold()) ? '   // + aim-assist distance hold, robot frame' : ''}
             double rotatedStrafe = fieldOriented ? forward * Math.sin(heading) + strafe * Math.cos(heading) : strafe;
 
             // Mecanum drive math
@@ -5181,7 +5604,7 @@ ${macros.length > 0 ? `            if (activeMacro != -1) {
             }` : ''}
 ${telemetryHeading ? `            telemetry.addData("H", "%.1f°", Math.toDegrees(heading));` : ''}
 ${(driveLayout().kind === 'mecanum' && robotOrientedButton !== 'none') ? `            telemetry.addData("Drive", fieldOriented ? "FIELD oriented" : "ROBOT oriented");` : ''}${(hasLimelight && aimAssistButton && aimAssistButton !== 'none' && driveLayout().kind === 'mecanum' && resolveAimTargets(aimAssistTarget)) ? `
-            telemetry.addData("Aim", ${getButtonCode(aimAssistButton, driverGamepad)} ? (aimLocked ? "LOCKED " + aimName : (aimSeen ? "turning " + aimName : "no target")) : "off");` : ''}
+            telemetry.addData("Aim", ${getButtonCode(aimAssistButton, driverGamepad)} ? (aimLocked ? "LOCKED " + aimName : (aimSeen ? ${aimHold() ? `"aligning " + aimName + String.format(" %.0f in", aimRangeIn)` : `"turning " + aimName`} : "no target")) : "off");` : ''}
 ${activeRules().length > 0 ? `            telemetry.addData("Rules", "${activeRules().map(r => `${javaString(r.name)}:%s`).join(' ')}", ${activeRules().map((r, i) => `rule${i + 1}On ? "ON" : "-"`).join(', ')});
 ` : ''}${telemetryAprilTag ? (hasLimelight ? `            {
                 // One line: which target is visible, how far, and how far off centre.
@@ -9251,6 +9674,7 @@ Make sure your code initializes the IMU with these orientations!
           : codeOutputMode === 'motortest' ? generateMotorTest()
           : codeOutputMode === 'sensortest' ? generateSensorTest()
           : codeOutputMode === 'shootertune' ? generateShooterTune()
+          : codeOutputMode === 'turrettest' ? generateTurretTest()
           : generateCodeSnippet();
         return (
           <div className="space-y-6">
@@ -9297,6 +9721,18 @@ Make sure your code initializes the IMU with these orientations!
                 >
                   Shooter Tune
                 </button>
+                {hasTurret && (
+                  <button
+                    onClick={() => setCodeOutputMode('turrettest')}
+                    className={`px-3 py-1 rounded text-sm font-medium ${
+                      codeOutputMode === 'turrettest'
+                        ? 'bg-green-600 text-white'
+                        : 'bg-gray-600 text-gray-300 hover:bg-gray-500'
+                    }`}
+                  >
+                    Turret Test
+                  </button>
+                )}
                 <button
                   onClick={() => setCodeOutputMode('calibration')}
                   className={`px-3 py-1 rounded text-sm font-medium ${
@@ -9351,7 +9787,11 @@ Make sure your code initializes the IMU with these orientations!
                     </div>
                   );
                 })()}
-              </>) : codeOutputMode === 'calibration' ? (
+              </>) : codeOutputMode === 'turrettest' ? (
+                <p>🔭 <strong>Turret Test:</strong> Bench OpMode for the turret alone — its motor{turretCfg() && turretCfg().home ? ', the home switch' : ''}{hasLimelight ? ' and the Limelight' : ''}; nothing else on the robot is touched, so it runs on the desk with a hand-held tag.
+                <em>MANUAL</em> slews the turret and checks the angle sense and limits, <em>TRACK</em> follows {turretCfg() && turretCfg().target !== 'any' ? 'the configured target' : 'any visible tag'} and shows bearing, error and lock,
+                <em>HOLD</em> ignores the camera so you can turn the chassis by hand, <em>UNWIND</em> proves the long-way-round limit logic. <strong>X</strong> measures ticks per degree by turning the turret one full turn by hand.</p>
+              ) : codeOutputMode === 'calibration' ? (
                 <p>🎯 <strong>Odometry Calibration:</strong> Self-contained OpMode that measures your real ticks/inch and pod offsets in five tests: port scan, straight push, two-push strafe, spin, verify. Motor names come from this configuration, so there is nothing to hand-edit. The <strong>port scan</strong> shows which ports actually move, so a mis-wired pod is visible instead of silently reading zero; the <strong>two-push strafe</strong> catches a reversed pod by checking that left and right disagree in sign.</p>
               ) : (
                 <p>📋 <strong>Config Snippet:</strong> Just the constants and initialization code. Paste into your own OpMode.</p>
@@ -9381,6 +9821,22 @@ Make sure your code initializes the IMU with these orientations!
                   <li>For a mecanum drivetrain, all four should drive the robot forward. Any that do not need Reverse ticked in BotBuilder</li>
                   <li>Squeeze the right trigger slowly to find the lowest power that moves it — that is your MIN_POWER</li>
                 </ol>
+              </div>
+            )}
+            {codeOutputMode === 'turrettest' && (
+              <div className="bg-blue-900 border border-blue-600 p-3 rounded-lg text-sm">
+                <h4 className="text-blue-400 font-semibold mb-2">🔭 Bench-testing the turret:</h4>
+                <ol className="text-blue-200 space-y-1 list-decimal list-inside">
+                  <li>Paste into OnBot Java as <CopyName text={`${javaClassName(robotName, 'TurretTest')}.java`} className="bg-blue-800 px-1 rounded" /> and Build</li>
+                  <li>Point the turret straight ahead and press Init, then Start (with a home switch it seeks the switch first — keep hands clear)</li>
+                  <li><strong>MANUAL</strong>: push the stick right. The angle must go <em>positive</em> and the turret must turn <em>clockwise seen from above</em>. If not, tick Reverse on the turret motor in the Motors tab and regenerate</li>
+                  <li>Press <strong>X</strong>, turn the turret exactly one full turn by hand, press <strong>X</strong> again. Type the measured ticks/degree into the Turret tab (it beats the pulley maths — belt and bearing slop are in it)</li>
+                  <li>Slew to each end of travel; set the min/max angles a few degrees inside where the cable or frame stops it</li>
+                  <li><strong>TRACK</strong>: hold a tag in front of the camera and move it. Hunting at the lock point → lower gain or raise tolerance; slow to catch up → raise gain; stalls just short → raise min power</li>
+                  <li>Hide the tag: the turret should freeze, not wander. <strong>HOLD</strong>: twist the chassis by hand — the turret should stay still (the IMU hold comes with the TeleOp block)</li>
+                  <li><strong>UNWIND</strong>: LB/RB sends it ±180°. Watch it take the long way round when the short way crosses a limit</li>
+                </ol>
+                <p className="text-blue-300 mt-2 text-xs">Shooter offset: with a tag held dead ahead of the barrel, read the bearing at LOCKED; that number (sign and all) is the offset. Log rows go to RobotLog under "BBTurret".</p>
               </div>
             )}
             {codeOutputMode === 'sensortest' && (
@@ -9951,6 +10407,117 @@ Make sure your code initializes the IMU with these orientations!
           </div>
         );
 
+      case 'turret': {
+        const tc = turretCfg();
+        const encMotors = (auxMotors || []).filter(m => hasEncoder(m));
+        const switches = (sensors || []).filter(x => ['touch', 'limit'].includes((sensorDatabase[x.type] || {}).type));
+        const num = (setter) => (e) => setter(e.target.value === '' ? '' : parseFloat(e.target.value));
+        const field = (label, value, onChange, step, note, extra) => (
+          <div>
+            <label className="block text-xs text-gray-400 mb-1">{label}</label>
+            <input type="number" step={step} value={value} onChange={onChange} {...(extra || {})}
+              className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white" />
+            {note && <span className="text-xs text-gray-400">{note}</span>}
+          </div>
+        );
+        return (
+          <div className="space-y-6">
+            <h3 className="text-xl font-bold text-green-400">Turret</h3>
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input type="checkbox" checked={!!hasTurret} onChange={(e) => setHasTurret(e.target.checked)} className="w-5 h-5" />
+                <span className="text-lg font-semibold text-blue-400">Robot has a turret</span>
+              </label>
+              <p className="text-xs text-gray-400 mt-2">
+                A rotating shooter mount driven by an encoder motor through a belt or gears, with the Limelight riding on it.
+                This tab describes it; the Code tab's <strong>Turret Test</strong> exercises it on the bench. Angles: 0 = facing robot-forward,
+                positive = clockwise seen from above (to the right), matching the camera's bearing sign.
+              </p>
+            </div>
+            {hasTurret && (<>
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <h4 className="text-lg font-semibold text-blue-400 mb-3">Drive</h4>
+              <div className="grid grid-cols-3 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Turret motor (from Motors tab, encoder required)</label>
+                  <select value={turretMotorName} onChange={(e) => setTurretMotorName(e.target.value)}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white">
+                    <option value="">— pick —</option>
+                    {encMotors.map(m => <option key={m.id} value={m.name}>{m.name} ({motorSpecs(m).name})</option>)}
+                  </select>
+                  {encMotors.length === 0 && <span className="text-xs text-yellow-300">No auxiliary motor has Encoder connected ticked. Add the turret motor in the Motors tab first.</span>}
+                  {tc && <span className="text-xs text-gray-400">{tc.ticksPerRev} ticks per motor rev{tc.motor.reversed ? ' · reversed' : ''}</span>}
+                </div>
+                {field('Turret pulley / gear teeth', turretPulleyTeeth, num(setTurretPulleyTeeth), 1, 'The big one on the turret.')}
+                {field('Motor pulley / gear teeth', turretMotorPulleyTeeth, num(setTurretMotorPulleyTeeth), 1, 'The small one on the motor.')}
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Measured ticks per degree</label>
+                  <input type="number" step="0.001" min="0" placeholder={tc ? `calc ${tc.calcTicksPerDeg.toFixed(3)}` : 'from Turret Test'} value={turretTicksPerDeg}
+                    onChange={num(setTurretTicksPerDeg)} className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white" />
+                  <span className="text-xs text-gray-400">Blank = pulley maths{tc ? ` (${tc.ticksPerRev} × ${tc.ratio.toFixed(3)} ÷ 360 = ${tc.calcTicksPerDeg.toFixed(3)})` : ''}. The Turret Test's X measurement is better — it includes belt slop.</span>
+                </div>
+                {field('Min angle (°)', turretMinDeg, num(setTurretMinDeg), 5, 'Soft limit, negative = left.')}
+                {field('Max angle (°)', turretMaxDeg, num(setTurretMaxDeg), 5, 'Soft limit. ±200 gives full coverage with unwind room; set by the cable, not the maths.')}
+              </div>
+              {tc && (
+                <div className="mt-3 text-xs text-gray-300 bg-gray-800 rounded p-2">
+                  Ratio {tc.ratio.toFixed(2)}:1 → {tc.ticksPerDeg.toFixed(3)} ticks/° ({tc.ticksSource}); top speed about {Math.round((motorSpecs(tc.motor).rpm || 0) / tc.ratio * 6)}°/s;
+                  a 180° unwind takes ~{(((motorSpecs(tc.motor).rpm || 0) / tc.ratio * 6) > 0 ? (180 / ((motorSpecs(tc.motor).rpm || 1) / tc.ratio * 6)).toFixed(1) : '—')} s at full power.
+                </div>
+              )}
+            </div>
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <h4 className="text-lg font-semibold text-blue-400 mb-3">Homing</h4>
+              <div className="grid grid-cols-3 gap-3 text-sm">
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Home switch (Sensors tab)</label>
+                  <select value={turretHomeSwitch} onChange={(e) => setTurretHomeSwitch(e.target.value)}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white">
+                    <option value="none">None — zero by hand before Init</option>
+                    {switches.map(x => <option key={x.id} value={x.name}>{x.name}</option>)}
+                  </select>
+                  <span className="text-xs text-gray-400">A touch or magnetic limit switch the turret trips at a known angle. Without one, point it straight ahead before pressing Init.</span>
+                </div>
+                {field('Angle at the switch (°)', turretHomeAngleDeg, num(setTurretHomeAngleDeg), 1, 'What the turret reads when the switch trips. HOME drives toward negative; mount the switch on that side.', { disabled: turretHomeSwitch === 'none' })}
+              </div>
+            </div>
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <h4 className="text-lg font-semibold text-blue-400 mb-3">Control</h4>
+              <div className="grid grid-cols-3 gap-3 text-sm">
+                {field('Gain (power per °)', turretGain, num(setTurretGain), 0.005, 'Default 0.02: 10° off asks 0.2 power. Hunting → lower; lagging → raise.')}
+                {field('Max power', turretMaxPower, num(setTurretMaxPower), 0.05, 'Cap on turret power. 0.6 to start.', { min: 0.05, max: 1 })}
+                {field('Min power', turretMinPower, num(setTurretMinPower), 0.01, 'Enough to move it; below this it stalls and twitches.', { min: 0 })}
+                {field('Tolerance (°)', turretTolDeg, num(setTurretTolDeg), 0.5, 'Inside this it stops pushing. 1° is a good start.', { min: 0.1 })}
+                {field('Shooter offset (°)', turretOffsetDeg, num(setTurretOffsetDeg), 0.5, 'Shooter line minus camera line. Find it in the Turret Test (bearing at LOCKED with the tag dead ahead of the barrel).')}
+                <div>
+                  <label className="block text-xs text-gray-400 mb-1">Tracking target</label>
+                  <select value={turretTarget} onChange={(e) => setTurretTarget(e.target.value)}
+                    className="w-full bg-gray-600 border border-gray-500 rounded px-3 py-2 text-white">
+                    <option value="any">Any visible tag (bench testing)</option>
+                    <optgroup label="Either cell of an alliance">
+                      <option value="alliance:R">Red cells (either)</option>
+                      <option value="alliance:B">Blue cells (either)</option>
+                    </optgroup>
+                    <optgroup label="One hive cell">
+                      {(clusters || []).map(c => <option key={`c${c.id}`} value={`cluster:${c.id}`}>{c.name}</option>)}
+                    </optgroup>
+                    <optgroup label="Single tags">
+                      {(targetTags || []).map(t => <option key={`t${t.id}`} value={`tag:${t.tagId}`}>{t.name} (ID {t.tagId})</option>)}
+                    </optgroup>
+                  </select>
+                  <span className="text-xs text-gray-400">"Any" follows whatever tag it sees — right for a hand-held tag. Pick the alliance for match play.</span>
+                </div>
+              </div>
+              <div className="mt-3 text-xs text-gray-300 bg-gray-800 rounded p-2">
+                <span className="font-semibold text-yellow-300">What the TeleOp will do with this (next step, not generated yet):</span> turret = angle + camera bearing − shooter offset while a tag is seen;
+                hold the last field bearing with the IMU when it is not; unwind past the soft limits the long way round. The same numbers drive the Turret Test now, so tune them there first.
+                {!hasLimelight && <span className="text-red-300 block mt-1">The Limelight is off in the Limelight tab, so the Turret Test cannot track.</span>}
+              </div>
+            </div>
+            </>)}
+          </div>
+        );
+      }
       case 'apriltags':
         return (
           <div className="space-y-6">
@@ -10003,9 +10570,19 @@ Make sure your code initializes the IMU with these orientations!
                 <input type="number" step="0.5" value={aimBearingOffsetDeg} onChange={(e) => setAimBearingOffsetDeg(parseFloat(e.target.value) || 0)}
                   className="w-20 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
                 <span className="text-gray-400">°</span>
+                <label className="text-gray-300 ml-2">Hold distance</label>
+                <input type="number" step="1" min="0" placeholder="aim only" value={aimHoldDistance}
+                  onChange={(e) => setAimHoldDistance(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                  className="w-24 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
+                <span className="text-gray-400">in ±</span>
+                <input type="number" step="0.5" min="0.5" value={aimDistanceTol} onChange={(e) => setAimDistanceTol(e.target.value === '' ? '' : parseFloat(e.target.value))}
+                  className="w-16 bg-gray-600 border border-gray-500 rounded px-2 py-1 text-white text-sm" />
               </div>
               <p className="text-xs text-gray-400 mt-2">
                 Hold the button while driving: the robot turns to face the target and keeps facing it, the sticks still drive forward and sideways.
+                <span className="text-gray-300"> Hold distance</span> (blank = aim only) adds a range hold: while the button is down the robot also drives to that
+                horizontal distance from the cell and keeps it, using the Approach Power numbers below; the forward stick is ignored during the hold, sideways still works
+                so the driver can slide away from a blocker. The DS shows <span className="font-mono">Aim: LOCKED</span> once both the angle and the distance are in tolerance.
                 With an alliance picked it aims at whichever of that alliance's cells is in view and upright — the nearer one if both are — so one button serves both the audience and opposite cells; a tipped cell is skipped.
                 Release and it is normal driving. Shooter offset is the angle between where the camera looks and where the shooter fires — start at 0,
                 aim at the cell, shoot; if the ball goes left of centre, make the offset more negative, right more positive, until it goes in. Mecanum drive and Limelight only.
@@ -10611,6 +11188,7 @@ Make sure your code initializes the IMU with these orientations!
               { id: 'imu', label: 'IMU' },
               { id: 'limelight', label: 'Limelight' },
               { id: 'apriltags', label: 'Tags' },
+              { id: 'turret', label: 'Turret' },
               { id: 'blinkin', label: 'LEDs' },
               { id: 'ports', label: 'Ports' },
               { id: 'controls', label: 'Controls' },
